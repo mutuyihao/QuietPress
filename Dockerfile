@@ -18,8 +18,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 # Next embeds public configuration and reads public content during prerendering.
 # BuildKit supplies the environment for this RUN without copying it to image layers.
-RUN --mount=type=secret,id=quietpress_env,required=true \
-    node --env-file=/run/secrets/quietpress_env --run build
+RUN --mount=type=secret,id=quietpress_env \
+    node --env-file-if-exists=/run/secrets/quietpress_env --run build
 
 # Stage 3: Runner
 FROM node:22-alpine AS runner
@@ -34,6 +34,12 @@ RUN adduser --system --uid 1001 nextjs
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+RUN mkdir -p /app/.quietpress && chown nextjs:nodejs /app/.quietpress
+COPY --from=builder /app/scripts/setup-key.mjs ./scripts/setup-key.mjs
+COPY --from=builder /app/.quietpress-tools ./.quietpress-tools
+COPY --from=builder /app/supabase/migrations ./supabase/migrations
+VOLUME ["/app/.quietpress"]
 
 USER nextjs
 

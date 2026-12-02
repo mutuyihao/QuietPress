@@ -1,3 +1,5 @@
+import type { StorageProviderName } from "./config";
+
 export interface UploadResult {
   url: string;
   path: string;
@@ -57,3 +59,7 @@ export interface StorageProvider {
   /** Best-effort recursive file listing for media management. */
   listFiles?(): Promise<StoredFile[]>;
 }
+
+export type ResolveStorageProvider = (
+  name: StorageProviderName,
+) => Promise<StorageProvider>;

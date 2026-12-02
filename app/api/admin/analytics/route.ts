@@ -1,5 +1,4 @@
 import { NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { getAdminSession } from "@/lib/admin-auth";
 import {
   apiError,
@@ -61,7 +60,7 @@ export const GET = withApiRoute(
     const endStr = endDate.toISOString().split("T")[0];
 
     try {
-      const supabase = await createClient();
+      const supabase = session.supabase;
 
       // Try to use the RPC function; return an empty state if the database bootstrap has not run.
       const { data: dailyViews, error } = await supabase.rpc(

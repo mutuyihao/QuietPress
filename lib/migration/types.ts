@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const QUIETPRESS_EXPORT_VERSION = 1;
-export const MAX_IMPORT_JSON_BYTES = 10 * 1024 * 1024;
+export { MAX_IMPORT_JSON_BYTES } from "./limits";
 
 export const migrationPostActionSchema = z.enum([
   "skip",
@@ -15,6 +15,7 @@ export const quietPressExportMetaSchema = z.object({
   version: z.literal(QUIETPRESS_EXPORT_VERSION),
   exported_at: z.string().datetime(),
   source_url: z.string().url().nullable(),
+  media_library: z.enum(["complete", "unconfigured"]).optional(),
   counts: z.object({
     posts: z.number().int().min(0),
     tags: z.number().int().min(0),

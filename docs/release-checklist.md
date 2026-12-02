@@ -14,7 +14,8 @@
 - [ ] 本地 `pnpm build` 通过。
 - [ ] 构建输出没有动态字体加载超时或远程字体获取失败。
 - [ ] `/api/health` 在目标环境返回 `healthy`。
-- [ ] Vercel 一键部署 bootstrap 成功，或手动 Supabase migration 已执行。
+- [ ] 空配置构建成功，启动后首页进入安装向导，健康检查为 `setup_required`。
+- [ ] 目标后端初始化、重复迁移和重启后登录通过，已有站点保留原管理员与内容。
 - [ ] 如果启用 AI/MCP，确认 `/admin/ai-access` 可打开，`/.well-known/oauth-authorization-server` 包含 `registration_endpoint`。
 - [ ] 第一个管理员可以登录 `/admin`。
 - [ ] 新站使用独立的管理员密码，已有站升级后可用原账号登录。
@@ -46,12 +47,12 @@ CI 使用 GitHub runner 上的 Docker 和本地 Supabase 完成安装、重复�
 
 发布说明重点：
 
-- QuietPress 是 Next.js + Supabase 个人博客 CMS 模板。
+- QuietPress 支持本地 SQLite、独立 PostgreSQL、Supabase 和 Cloudflare D1。
 - 包含公开文章、标签、关于页、RSS、Sitemap 和后台管理。
 - 后台支持文章、标签、评论、媒体、存储设置和站点设置。
 - 后台支持迁移包导入/导出和 AI/MCP 授权管理。
 - Remote MCP 支持 OAuth PKCE、Dynamic Client Registration、scope 授权、审计和撤销。
-- 图片上传支持 Supabase Storage、S3 兼容服务和 Cloudflare R2。
+- 图片上传支持自托管本地目录、Supabase Storage、S3 兼容服务和 Cloudflare R2。
 - Vercel 一键部署可以自动初始化 Supabase 和第一个管理员账号。
 - 包含 Docker 和 GitHub Actions CI。
 - 包含 Vitest 单元测试门禁，覆盖发布关键纯逻辑和安全边界。

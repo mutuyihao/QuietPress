@@ -1,3 +1,7 @@
+import {
+  getInstallationConfig,
+  usesPlatformSecrets,
+} from "@/lib/install/config";
 import type { StorageProvider } from "./types";
 import { normalizeStorageProvider, type StorageProviderName } from "./config";
 
@@ -11,8 +15,18 @@ export async function getStorageProvider(
     providerOverride || process.env.STORAGE_PROVIDER || "supabase",
   );
 
+  const config = getInstallationConfig();
+  if (provider === "local") {
+    if (!config || config.provider === "supabase" || usesPlatformSecrets())
+      throw new Error("此部署没有本机媒体存储。");
+    const { LocalStorage } = await import("./local");
+    return new LocalStorage();
+  }
   if (provider === "supabase") {
     const { SupabaseStorage } = await import("./supabase");
+    if (config && config.provider !== "supabase") {
+      throw new Error("此站点不使用 Supabase Storage。");
+    }
     const { createClient } = await import("@/lib/supabase/server");
     const supabase = await createClient();
     return new SupabaseStorage(supabase);
@@ -63,6 +77,20 @@ export async function getStorageProvider(
   }
 
   throw new Error(`Unsupported storage provider: ${provider}`);
+}
+
+// MCP authenticates its bearer token and checks the tool/resource scope before a
+// handler calls this resolver. Supabase Auth browser cookies do not exist there.
+export async function getMcpStorageProvider(
+  name: StorageProviderName,
+): Promise<StorageProvider> {
+  if (name !== "supabase") return getStorageProvider(name);
+  if (getInstallationConfig()?.provider !== "supabase")
+    throw new Error("Supabase Storage is unavailable.");
+  const { createSupabaseServiceClient } =
+    await import("@/lib/supabase/service-sdk");
+  const { SupabaseStorage } = await import("./supabase");
+  return new SupabaseStorage(createSupabaseServiceClient());
 }
 
 export function resetStorageProvider(): void {

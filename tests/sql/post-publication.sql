@@ -10,6 +10,7 @@ values
 
 do $$
 declare
+  changed_slugs text[];
   ids uuid[] := array[
     'da7ada7a-0000-4000-8000-000000000001'::uuid,
     'da7ada7a-0000-4000-8000-000000000002'::uuid,
@@ -17,7 +18,14 @@ declare
     'da7ada7a-0000-4000-8000-000000000004'::uuid
   ];
 begin
-  perform public.quietpress_update_post_status(ids, 'published');
+  select array_agg(r.slug order by r.slug) into changed_slugs
+  from public.quietpress_update_post_status_rows(ids, 'published') as r;
+  if changed_slugs is distinct from array['qp-test-archive','qp-test-draft','qp-test-scheduled']::text[] then
+    raise exception 'Only actually republished posts should be returned';
+  end if;
+  if exists (select from public.quietpress_update_post_status_rows(ids, 'published')) then
+    raise exception 'An already applied batch should change no rows';
+  end if;
   if (select count(*) from public.posts where id = any(ids) and status = 'published'
       and published_at = statement_timestamp()) <> 3 then
     raise exception 'Draft, archived and scheduled posts must publish now';
@@ -48,7 +56,8 @@ begin
   if (select status from public.posts where id = 'da7ada7a-0000-4000-8000-000000000002') <> 'archived' then
     raise exception 'The status update must enforce the existing admin RLS policy';
   end if;
-  if has_function_privilege('anon', 'public.quietpress_update_post_status(uuid[],text,jsonb)', 'EXECUTE') then
+  if has_function_privilege('anon', 'public.quietpress_update_post_status(uuid[],text,jsonb)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.quietpress_update_post_status_rows(uuid[],text,jsonb)', 'EXECUTE') then
     raise exception 'Anonymous access must not be granted';
   end if;
 end;

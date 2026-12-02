@@ -30,15 +30,35 @@ jobs:
 
       - run: pnpm test:release
 
+      - name: Verify the Cloudflare D1 runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/d1-contract" --no-audit --no-fund miniflare@4.20260730.0
+          QUIETPRESS_TEST_MINIFLARE="$RUNNER_TEMP/d1-contract/node_modules/miniflare" pnpm exec vitest run tests/integration/cloudflare-d1.test.ts
+
+      - name: Verify first launch without database credentials
+        run: |
+          node scripts/setup-key.mjs > /dev/null
+          pnpm build
+          node scripts/smoke-install.mjs
+
       - name: Initialize an isolated Supabase and repeat setup
         run: |
           pnpm dev:setup
           pnpm dev:setup
 
-      - name: Verify post publication in Postgres
+      - name: Verify publication and comment permissions in Postgres
         run: |
           db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
-          psql -X -v ON_ERROR_STOP=1 "$db_url" -f tests/sql/post-publication.sql
+          for contract in tests/sql/*.sql; do
+            psql -X -v ON_ERROR_STOP=1 "$db_url" -f "$contract"
+          done
+
+      - name: Verify native PostgreSQL with an ordinary database owner
+        run: |
+          db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE ROLE quietpress_ci LOGIN PASSWORD 'fixture_only' NOSUPERUSER NOCREATEDB NOCREATEROLE"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_native_ci OWNER quietpress_ci"
+          QUIETPRESS_TEST_POSTGRES_URL=$(node -e 'const u = new URL(process.argv[1]); u.username = "quietpress_ci"; u.password = "fixture_only"; u.pathname = "/quietpress_native_ci"; console.log(u.href)' "$db_url") pnpm exec vitest run tests/lib/postgres.test.ts
 
       - run: pnpm build
 

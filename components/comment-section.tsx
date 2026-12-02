@@ -227,7 +227,7 @@ function CommentForm({
             content: content.trim(),
           }),
         });
-        await readApiJson<{ comment: Comment }>(res);
+        await readApiJson<{ accepted: boolean }>(res);
         onSubmitted();
       } catch (error) {
         setError(

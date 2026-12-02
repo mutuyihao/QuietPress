@@ -1,8 +1,12 @@
+import { getInstallationConfig } from "@/lib/install/config";
 import { cache } from "react";
 import { unstable_cache } from "next/cache";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 import { createRepositories } from "@/lib/db";
-import { getPostCacheTag } from "@/lib/blog/cache-tags";
+import {
+  getPostCacheTag,
+  POST_VISIBILITY_CACHE_TAG,
+} from "@/lib/blog/cache-tags";
 import type {
   ArchivePost,
   PostWithTags,
@@ -17,7 +21,7 @@ const TAXONOMY_REVALIDATE_SECONDS = 3600;
 const SETTINGS_REVALIDATE_SECONDS = 3600;
 
 const getPublicRepos = cache(async () => {
-  const supabase = createPublicClient();
+  const supabase = createPublicDataClient();
   return createRepositories(supabase);
 });
 
@@ -34,7 +38,9 @@ const getPublishedPostsCached = unstable_cache(
 );
 
 export const getPublishedPosts = cache((page = 1, pageSize = 10) =>
-  getPublishedPostsCached(page, pageSize),
+  getInstallationConfig()
+    ? getPublishedPostsCached(page, pageSize)
+    : Promise.resolve({ items: [], total: 0, page, pageSize, totalPages: 0 }),
 );
 
 const getPublishedPostSlugsCached = unstable_cache(
@@ -49,7 +55,9 @@ const getPublishedPostSlugsCached = unstable_cache(
   },
 );
 
-export const getPublishedPostSlugs = cache(() => getPublishedPostSlugsCached());
+export const getPublishedPostSlugs = cache(() =>
+  getInstallationConfig() ? getPublishedPostSlugsCached() : Promise.resolve([]),
+);
 
 const getArchivePostsCached = unstable_cache(
   async (): Promise<ArchivePost[]> => {
@@ -63,7 +71,9 @@ const getArchivePostsCached = unstable_cache(
   },
 );
 
-export const getArchivePosts = cache(() => getArchivePostsCached());
+export const getArchivePosts = cache(() =>
+  getInstallationConfig() ? getArchivePostsCached() : Promise.resolve([]),
+);
 
 export const getPostBySlug = cache((slug: string) =>
   unstable_cache(
@@ -71,9 +81,9 @@ export const getPostBySlug = cache((slug: string) =>
       const { posts } = await getPublicRepos();
       return posts.getBySlug(slug);
     },
-    ["post-by-slug", slug],
+    ["published-post-by-slug", slug],
     {
-      tags: [getPostCacheTag(slug)],
+      tags: [getPostCacheTag(slug), POST_VISIBILITY_CACHE_TAG],
       revalidate: POSTS_REVALIDATE_SECONDS,
     },
   )(),
@@ -107,7 +117,9 @@ const getAllTagsCached = unstable_cache(
   },
 );
 
-export const getAllTags = cache(() => getAllTagsCached());
+export const getAllTags = cache(() =>
+  getInstallationConfig() ? getAllTagsCached() : Promise.resolve([]),
+);
 
 const getTagsWithPostCountsCached = unstable_cache(
   async (): Promise<TagWithPostCount[]> => {
@@ -121,7 +133,9 @@ const getTagsWithPostCountsCached = unstable_cache(
   },
 );
 
-export const getTagsWithPostCounts = cache(() => getTagsWithPostCountsCached());
+export const getTagsWithPostCounts = cache(() =>
+  getInstallationConfig() ? getTagsWithPostCountsCached() : Promise.resolve([]),
+);
 
 const getTagBySlugCached = unstable_cache(
   async (slug: string): Promise<Tag | null> => {
@@ -149,4 +163,6 @@ const getSiteSettingsCached = unstable_cache(
   },
 );
 
-export const getSiteSettings = cache(() => getSiteSettingsCached());
+export const getSiteSettings = cache(() =>
+  getInstallationConfig() ? getSiteSettingsCached() : Promise.resolve(null),
+);

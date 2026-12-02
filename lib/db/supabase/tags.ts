@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import type { Tag, TagWithPostCount } from "@/lib/types";
 import type { TagRepository } from "../types";
 import { getRouteSegmentVariants } from "@/lib/route-segments";
@@ -16,7 +16,7 @@ function hasPublishedPost(row: PublishedPostTagRow): boolean {
 }
 
 export class SupabaseTagRepository implements TagRepository {
-  constructor(private supabase: SupabaseClient) {}
+  constructor(private supabase: DataClient) {}
 
   async list(): Promise<Tag[]> {
     const { data: tags, error } = await this.supabase

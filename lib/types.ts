@@ -51,7 +51,7 @@ export interface SiteSettings {
   author_name: string;
   default_og_image_url: string | null;
   comments_enabled: boolean;
-  storage_provider: "supabase" | "s3" | "r2";
+  storage_provider: "supabase" | "s3" | "r2" | "local";
   storage_quota_mb: number | null;
   image_upload_max_size_mb: number;
   image_compression_enabled: boolean;

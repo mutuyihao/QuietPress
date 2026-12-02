@@ -1,3 +1,6 @@
+import { getInstallationConfig } from "@/lib/install/config";
+import { getApplicationExecutor } from "@/lib/db/application";
+import { authenticateSqlOwner, ownerSessionCookie } from "@/lib/auth/owner";
 import { createClient } from "@/lib/supabase/server";
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
@@ -5,8 +8,17 @@ import { validateSameOriginRequest } from "@/lib/csrf";
 import { withApiRoute } from "@/lib/api-response";
 import { logger } from "@/lib/logger";
 
+function browserOrigin(request: NextRequest) {
+  // This route validates the browser origin before it can produce a redirect.
+  return new URL(
+    request.headers.get("origin") ||
+      request.headers.get("referer") ||
+      request.url,
+  ).origin;
+}
+
 function loginRedirect(request: NextRequest, error: string) {
-  const url = new URL("/auth/login", request.url);
+  const url = new URL("/auth/login", browserOrigin(request));
   url.searchParams.set("error", error);
   return NextResponse.redirect(url, { status: 303 });
 }
@@ -23,20 +35,28 @@ function loginInternalError(
 }
 
 function loginSuccessRedirect(request: NextRequest) {
-  const url = new URL("/auth/login", request.url);
+  const url = new URL("/auth/login", browserOrigin(request));
   url.searchParams.set("login", "success");
   return NextResponse.redirect(url, { status: 303 });
 }
 
-function safeRedirectPath(value: FormDataEntryValue | null): string | null {
+function safeRedirectUrl(
+  value: FormDataEntryValue | null,
+  origin: string,
+): URL | null {
   const text = typeof value === "string" ? value : "";
-  if (!text || !text.startsWith("/") || text.startsWith("//")) return null;
-  return text;
+  if (!text.startsWith("/")) return null;
+  try {
+    const url = new URL(text, origin);
+    return url.origin === origin ? url : null;
+  } catch {
+    return null;
+  }
 }
 
-function nextRedirect(request: NextRequest, path: string | null) {
-  if (!path) return loginSuccessRedirect(request);
-  return NextResponse.redirect(new URL(path, request.url), { status: 303 });
+function nextRedirect(request: NextRequest, url: URL | null) {
+  if (!url) return loginSuccessRedirect(request);
+  return NextResponse.redirect(url, { status: 303 });
 }
 
 function getAuthErrorMessage(message: string) {
@@ -70,7 +90,7 @@ export const POST = withApiRoute(
     const formData = await request.formData();
     const email = String(formData.get("email") || "").trim();
     const password = String(formData.get("password") || "");
-    const next = safeRedirectPath(formData.get("next"));
+    const next = safeRedirectUrl(formData.get("next"), browserOrigin(request));
 
     if (!email && !password) {
       return loginRedirect(request, "请输入邮箱和密码。");
@@ -82,6 +102,25 @@ export const POST = withApiRoute(
 
     if (!password) {
       return loginRedirect(request, "请输入密码。");
+    }
+
+    const config = getInstallationConfig();
+    if (config && config.provider !== "supabase") {
+      const token = await authenticateSqlOwner(
+        getApplicationExecutor(config),
+        email,
+        password,
+      );
+      if (!token)
+        return loginRedirect(
+          request,
+          getAuthErrorMessage("Invalid login credentials"),
+        );
+      const response = nextRedirect(request, next);
+      const secure =
+        new URL(config.siteUrl || request.url).protocol === "https:";
+      response.cookies.set(ownerSessionCookie(token, secure));
+      return response;
     }
 
     const supabase = await createClient();

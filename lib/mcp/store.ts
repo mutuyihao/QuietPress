@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import { createOpaqueToken, hashToken, verifyPkceS256 } from "@/lib/mcp/crypto";
 import {
   MCP_SCOPES,
@@ -172,9 +172,7 @@ function mapToken(row: Record<string, unknown>): McpTokenRecord {
   };
 }
 
-export async function getMcpEnabled(
-  supabase: SupabaseClient,
-): Promise<boolean> {
+export async function getMcpEnabled(supabase: DataClient): Promise<boolean> {
   const { data, error } = await supabase
     .from("site_settings")
     .select("mcp_enabled")
@@ -186,7 +184,7 @@ export async function getMcpEnabled(
 }
 
 export async function setMcpEnabled(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   enabled: boolean,
 ): Promise<void> {
   const { error } = await supabase.from("site_settings").upsert({
@@ -199,7 +197,7 @@ export async function setMcpEnabled(
 }
 
 export async function listMcpClients(
-  supabase: SupabaseClient,
+  supabase: DataClient,
 ): Promise<McpClientRecord[]> {
   const { data, error } = await supabase
     .from("mcp_oauth_clients")
@@ -211,7 +209,7 @@ export async function listMcpClients(
 }
 
 export async function getMcpClientByClientId(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   clientId: string,
 ): Promise<McpClientRecord | null> {
   const { data, error } = await supabase
@@ -225,7 +223,7 @@ export async function getMcpClientByClientId(
 }
 
 export async function createMcpClient(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     name: string;
     redirectUris: string[];
@@ -276,7 +274,7 @@ export async function createMcpClient(
 }
 
 export async function setMcpClientEnabled(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   clientId: string,
   enabled: boolean,
 ): Promise<void> {
@@ -289,7 +287,7 @@ export async function setMcpClientEnabled(
 }
 
 export async function listMcpTokens(
-  supabase: SupabaseClient,
+  supabase: DataClient,
 ): Promise<McpTokenRecord[]> {
   const { data, error } = await supabase
     .from("mcp_oauth_tokens")
@@ -303,7 +301,7 @@ export async function listMcpTokens(
 }
 
 export async function revokeMcpToken(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   tokenId: string,
 ): Promise<void> {
   const { error } = await supabase
@@ -315,7 +313,7 @@ export async function revokeMcpToken(
 }
 
 export async function revokeMcpTokenByRawToken(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   token: string,
 ): Promise<void> {
   const tokenHash = hashToken(token);
@@ -328,7 +326,7 @@ export async function revokeMcpTokenByRawToken(
 }
 
 export async function createAuthorizationCode(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     clientId: string;
     userId: string;
@@ -358,7 +356,7 @@ export async function createAuthorizationCode(
 }
 
 export async function exchangeAuthorizationCode(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     code: string;
     clientId: string;
@@ -413,7 +411,7 @@ export async function exchangeAuthorizationCode(
 }
 
 export async function issueMcpToken(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     clientId: string;
     userId: string;
@@ -450,7 +448,7 @@ export async function issueMcpToken(
 }
 
 export async function rotateRefreshToken(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     refreshToken: string;
     clientId: string;
@@ -506,7 +504,7 @@ export async function rotateRefreshToken(
 }
 
 export async function validateMcpAccessToken(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   token: string,
   resource: string,
 ): Promise<McpAccessContext | null> {
@@ -549,7 +547,7 @@ export async function validateMcpAccessToken(
 }
 
 export async function insertMcpAuditLog(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: {
     userId: string | null;
     clientId: string | null;
@@ -586,7 +584,7 @@ export async function insertMcpAuditLog(
 }
 
 export async function listMcpAuditLogs(
-  supabase: SupabaseClient,
+  supabase: DataClient,
 ): Promise<McpAuditLogRecord[]> {
   const { data, error } = await supabase
     .from("mcp_oauth_audit_logs")

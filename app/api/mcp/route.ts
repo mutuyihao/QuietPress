@@ -16,7 +16,8 @@ import {
 } from "@/lib/mcp/store";
 import { getMcpResourceUrl } from "@/lib/mcp/oauth";
 import { MCP_SCOPES } from "@/lib/mcp/scopes";
-import { createServiceClient } from "@/lib/supabase/service";
+import { getMcpStorageProvider } from "@/lib/storage/factory";
+import { createServiceDataClient } from "@/lib/db/service";
 import {
   checkRateLimitForRequest,
   checkRateLimitIdentifier,
@@ -197,7 +198,7 @@ async function authenticate(
   const token = extractBearerToken(request);
   if (!token) return { response: unauthorized(request) };
 
-  const service = createServiceClient();
+  const service = createServiceDataClient();
   const enabled = await getMcpEnabled(service);
   if (!enabled) return { response: forbidden("Remote MCP is disabled.") };
 
@@ -238,12 +239,13 @@ async function handleRpc(
   access: McpAccessContext,
   requestId: string,
 ) {
-  const service = createServiceClient();
+  const service = createServiceDataClient(access.userId);
   const context = {
     access,
     blog: {
       supabase: service,
       userId: access.userId,
+      resolveStorage: getMcpStorageProvider,
     },
   };
 

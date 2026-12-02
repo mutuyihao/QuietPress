@@ -1,7 +1,16 @@
 "use server";
 
+import { cookies, headers } from "next/headers";
+import { createClient as createSupabaseSessionClient } from "@/lib/supabase/server";
+import { getInstallationConfig } from "@/lib/install/config";
+import { getApplicationExecutor } from "@/lib/db/application";
+import {
+  OWNER_SESSION_COOKIE,
+  changeOwnerPassword,
+  ownerSessionCookie,
+} from "@/lib/auth/owner";
 import { revalidatePath, revalidateTag } from "next/cache";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import { requireAdmin } from "@/lib/admin-auth";
 import { createRepositories } from "@/lib/db";
 import { slugify, calculateReadingTime } from "@/lib/blog-utils";
@@ -21,6 +30,7 @@ import {
 import { logAdminAction } from "@/lib/audit-log";
 import {
   revalidatePostContent,
+  revalidatePostVisibility,
   revalidateSettingsContent,
   revalidateTagContent,
 } from "@/lib/blog/revalidation";
@@ -65,7 +75,7 @@ async function runAction<T extends object>(
 }
 
 async function auditAdminAction(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   userId: string,
   action: string,
   entityType: string,
@@ -135,13 +145,6 @@ export async function createPost(formData: FormData) {
       tagIds,
     });
 
-    await repos.posts.saveRevision(postId, {
-      title,
-      contentMarkdown: content_markdown,
-      excerpt: excerpt || null,
-      userId,
-    });
-
     await auditAdminAction(supabase, userId, "create", "post", postId, {
       slug,
       status,
@@ -191,31 +194,24 @@ export async function updatePost(postId: string, formData: FormData) {
     const slugChanged = slug !== existingPost.slug;
     const reading_time_minutes = calculateReadingTime(content_markdown);
 
-    if (slugChanged) {
-      await repos.posts.addSlugRedirect(postId, existingPost.slug);
-    }
-
-    await repos.posts.update(postId, {
-      title,
-      slug,
-      excerpt: excerpt || null,
-      contentMarkdown: content_markdown,
-      coverImageUrl: cover_image_url || null,
-      status,
-      seoTitle: seo_title || null,
-      seoDescription: seo_description || null,
-      canonicalUrl: canonical_url || null,
-      noindex,
-      readingTimeMinutes: reading_time_minutes,
-    });
-
-    await repos.posts.setTags(postId, tagIds ?? []);
-    await repos.posts.saveRevision(postId, {
-      title,
-      contentMarkdown: content_markdown,
-      excerpt: excerpt || null,
+    await repos.posts.saveEdit(
+      postId,
+      {
+        title,
+        slug,
+        excerpt: excerpt || null,
+        contentMarkdown: content_markdown,
+        coverImageUrl: cover_image_url || null,
+        status,
+        seoTitle: seo_title || null,
+        seoDescription: seo_description || null,
+        canonicalUrl: canonical_url || null,
+        noindex,
+        readingTimeMinutes: reading_time_minutes,
+      },
       userId,
-    });
+      tagIds ?? [],
+    );
 
     await auditAdminAction(supabase, userId, "update", "post", postId, {
       previousSlug: slugChanged ? existingPost.slug : undefined,
@@ -439,27 +435,48 @@ export async function updateAdminPassword(formData: FormData) {
     }
 
     const { current_password, new_password } = parsed.data;
-    const { data: signInData, error: signInError } =
-      await supabase.auth.signInWithPassword({
-        email: user.email,
-        password: current_password,
+    const config = getInstallationConfig();
+    if (config && config.provider !== "supabase") {
+      const store = await cookies();
+      const nextToken = await changeOwnerPassword(
+        getApplicationExecutor(config),
+        store.get(OWNER_SESSION_COOKIE)?.value,
+        current_password,
+        new_password,
+      );
+      if (!nextToken)
+        return { success: false, error: "当前密码不正确或登录已过期。" };
+      const origin = (await headers()).get("origin");
+      const secure = config.siteUrl
+        ? new URL(config.siteUrl).protocol === "https:"
+        : origin
+          ? new URL(origin).protocol === "https:"
+          : process.env.NODE_ENV === "production";
+      store.set(ownerSessionCookie(nextToken, secure));
+    } else {
+      const { auth } = await createSupabaseSessionClient();
+      const { data: signInData, error: signInError } =
+        await auth.signInWithPassword({
+          email: user.email,
+          password: current_password,
+        });
+
+      if (signInError || !signInData.user) {
+        return { success: false, error: "当前密码不正确。" };
+      }
+
+      const nextMetadata = {
+        ...(signInData.user.user_metadata || user.user_metadata || {}),
+        must_change_password: false,
+      };
+      const { error: updateError } = await auth.updateUser({
+        password: new_password,
+        data: nextMetadata,
       });
 
-    if (signInError || !signInData.user) {
-      return { success: false, error: "当前密码不正确。" };
-    }
-
-    const nextMetadata = {
-      ...(signInData.user.user_metadata || user.user_metadata || {}),
-      must_change_password: false,
-    };
-    const { error: updateError } = await supabase.auth.updateUser({
-      password: new_password,
-      data: nextMetadata,
-    });
-
-    if (updateError) {
-      return { success: false, error: updateError.message };
+      if (updateError) {
+        return { success: false, error: updateError.message };
+      }
     }
 
     await auditAdminAction(
@@ -481,7 +498,7 @@ export async function batchUpdatePosts(postIds: string[], status: PostStatus) {
     const { supabase, repos, userId } = await getAdminRepos();
     if (postIds.length === 0) return { success: true, count: 0 };
 
-    await repos.posts.updateStatus(postIds, status);
+    const changed = await repos.posts.updateStatus(postIds, status);
     await auditAdminAction(
       supabase,
       userId,
@@ -489,14 +506,14 @@ export async function batchUpdatePosts(postIds: string[], status: PostStatus) {
       "post",
       null,
       {
-        postIds,
+        postIds: changed.map((post) => post.id),
         status,
-        count: postIds.length,
+        count: changed.length,
       },
     );
-    revalidatePostContent();
+    revalidatePostVisibility(changed.map((post) => post.slug));
 
-    return { success: true, count: postIds.length };
+    return { success: true, count: changed.length };
   }, "批量更新文章失败");
 }
 
@@ -505,13 +522,13 @@ export async function batchDeletePosts(postIds: string[]) {
     const { supabase, repos, userId } = await getAdminRepos();
     if (postIds.length === 0) return { success: true, count: 0 };
 
-    await repos.posts.deleteBatch(postIds);
+    const changed = await repos.posts.deleteBatch(postIds);
     await auditAdminAction(supabase, userId, "batch_delete", "post", null, {
-      postIds,
-      count: postIds.length,
+      postIds: changed.map((post) => post.id),
+      count: changed.length,
     });
-    revalidatePostContent();
+    revalidatePostVisibility(changed.map((post) => post.slug));
 
-    return { success: true, count: postIds.length };
+    return { success: true, count: changed.length };
   }, "批量删除文章失败");
 }

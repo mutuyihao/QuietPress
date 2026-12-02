@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import {
   getImageUploadConfig,
   getImageUploadMaxSizeBytes,
@@ -6,7 +6,10 @@ import {
 } from "@/lib/image-upload-config";
 import { processImageBuffer } from "@/lib/image-processing";
 import { getActiveStorage } from "@/lib/storage/active";
-import type { StorageProvider } from "@/lib/storage/types";
+import type {
+  StorageProvider,
+  ResolveStorageProvider,
+} from "@/lib/storage/types";
 import type {
   ImportedMediaResult,
   MigrationImportOptions,
@@ -163,9 +166,10 @@ async function importOneMedia(
 }
 
 async function importMedia(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   migrationPackage: QuietPressExportV1,
   enabled: boolean,
+  resolveStorage?: ResolveStorageProvider,
 ): Promise<{
   urlMap: Record<string, string>;
   uploaded: ImportedMediaResult[];
@@ -190,7 +194,7 @@ async function importMedia(
 
   let activeStorage: Awaited<ReturnType<typeof getActiveStorage>>;
   try {
-    activeStorage = await getActiveStorage(supabase);
+    activeStorage = await getActiveStorage(supabase, resolveStorage);
   } catch (error) {
     return {
       urlMap: {},
@@ -278,14 +282,16 @@ async function cleanupUploadedMedia(
 }
 
 export async function importQuietPressPackage(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   migrationPackage: QuietPressExportV1,
   options: MigrationImportOptions,
+  resolveStorage?: ResolveStorageProvider,
 ): Promise<QuietPressImportResult> {
   const media = await importMedia(
     supabase,
     migrationPackage,
     options.importMedia,
+    resolveStorage,
   );
   const remappedPackage = remapPackageMediaUrls(migrationPackage, media.urlMap);
 

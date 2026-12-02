@@ -10,7 +10,7 @@ import {
 } from "@/lib/mcp/store";
 import { assertMcpResource, isRegisteredRedirectUri } from "@/lib/mcp/oauth";
 import type { McpScope } from "@/lib/mcp/scopes";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 
 function requireString(formData: FormData, key: string): string {
   const value = String(formData.get(key) || "").trim();
@@ -31,7 +31,7 @@ function appendOAuthError(
 
 export async function approveMcpAuthorizationAction(formData: FormData) {
   const { user } = await requireAdmin();
-  const service = createServiceClient();
+  const service = createServiceDataClient();
 
   const enabled = await getMcpEnabled(service);
   if (!enabled) {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revokeMcpTokenByRawToken } from "@/lib/mcp/store";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { withApiRoute } from "@/lib/api-response";
 import { logger } from "@/lib/logger";
 
@@ -13,7 +13,7 @@ export const POST = withApiRoute(
       const formData = await request.formData();
       const token = String(formData.get("token") || "");
       if (token) {
-        const service = createServiceClient();
+        const service = createServiceDataClient();
         await revokeMcpTokenByRawToken(service, token);
       }
 

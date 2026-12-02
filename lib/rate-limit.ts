@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { getClientFingerprint } from "@/lib/privacy";
 import { logger } from "@/lib/logger";
 
@@ -115,7 +115,7 @@ export async function checkRateLimitIdentifier(
   }
 
   try {
-    const supabase = createServiceClient();
+    const supabase = createServiceDataClient();
     const { data, error } = await supabase.rpc("check_rate_limit", {
       rate_key: `${scope}:${identifier}`,
       window_seconds: Math.max(1, Math.ceil(windowMs / 1000)),

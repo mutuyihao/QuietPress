@@ -1,4 +1,5 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ResolveStorageProvider } from "@/lib/storage/types";
+import type { DataClient } from "@/lib/db/data-client";
 import { calculateReadingTime, slugify } from "@/lib/blog-utils";
 import { createRepositories } from "@/lib/db";
 import { getUniquePostSlug } from "@/lib/post-slugs";
@@ -23,7 +24,8 @@ import type { PostStatus, PostWithTags, SiteSettings, Tag } from "@/lib/types";
 export { uploadBlogMediaFromUrl } from "@/lib/blog/media-service";
 
 export interface BlogServiceContext {
-  supabase: SupabaseClient;
+  supabase: DataClient;
+  resolveStorage?: ResolveStorageProvider;
   userId: string;
 }
 
@@ -179,13 +181,6 @@ export async function createBlogPostDraft(
     tagIds,
   });
 
-  await repos.posts.saveRevision(id, {
-    title: input.title,
-    contentMarkdown: input.content_markdown,
-    excerpt: input.excerpt || null,
-    userId: context.userId,
-  });
-
   revalidatePostContent(slug);
   return getBlogPost(context, { id });
 }
@@ -198,16 +193,13 @@ export async function updateBlogPost(
   const existing = await repos.posts.getById(input.id);
   if (!existing) throw new Error("Post not found");
 
-  const nextTitle = input.title ?? existing.title;
-  const nextContent = input.content_markdown ?? existing.content_markdown;
-  const update: Parameters<typeof repos.posts.update>[1] = {};
+  const update: Parameters<typeof repos.posts.saveEdit>[1] = {};
   let nextSlug = existing.slug;
 
   if (input.title !== undefined) {
     update.title = input.title;
     nextSlug = await getUniquePostSlug(repos.posts, input.title, input.id);
     if (nextSlug !== existing.slug) {
-      await repos.posts.addSlugRedirect(input.id, existing.slug);
       update.slug = nextSlug;
     }
   }
@@ -225,21 +217,10 @@ export async function updateBlogPost(
     update.canonicalUrl = input.canonical_url || null;
   if (input.noindex !== undefined) update.noindex = input.noindex;
 
-  await repos.posts.update(input.id, update);
-  if (input.tag_slugs) {
-    await repos.posts.setTags(
-      input.id,
-      await resolveTagIds(context, input.tag_slugs),
-    );
-  }
-
-  await repos.posts.saveRevision(input.id, {
-    title: nextTitle,
-    contentMarkdown: nextContent,
-    excerpt:
-      input.excerpt !== undefined ? input.excerpt || null : existing.excerpt,
-    userId: context.userId,
-  });
+  const tagIds = input.tag_slugs
+    ? await resolveTagIds(context, input.tag_slugs)
+    : null;
+  await repos.posts.saveEdit(input.id, update, context.userId, tagIds);
 
   revalidatePostContent(nextSlug, existing.slug);
   if (input.tag_slugs) {
@@ -330,7 +311,9 @@ export async function moderateBlogComment(
     .from("comments")
     .update({ status })
     .eq("id", input.id)
-    .select("*, posts(slug)")
+    .select(
+      "id, post_id, parent_id, author_name, content, status, created_at, posts(slug)",
+    )
     .single();
 
   if (error) throw new Error(error.message);
@@ -345,7 +328,9 @@ export async function listBlogComments(
 ) {
   let query = context.supabase
     .from("comments")
-    .select("*, posts(title, slug)")
+    .select(
+      "id, post_id, parent_id, author_name, content, status, created_at, posts(title, slug)",
+    )
     .order("created_at", { ascending: false })
     .limit(Math.min(Math.max(input.limit ?? 50, 1), 100));
 
@@ -381,7 +366,10 @@ export async function updateBlogSettings(
 }
 
 export async function listBlogMedia(context: BlogServiceContext) {
-  const activeStorage = await getActiveStorage(context.supabase);
+  const activeStorage = await getActiveStorage(
+    context.supabase,
+    context.resolveStorage,
+  );
   if (!activeStorage.provider.listFiles) {
     return {
       provider: activeStorage.providerName,
@@ -397,7 +385,7 @@ export async function listBlogMedia(context: BlogServiceContext) {
 }
 
 export async function exportBlogMigrationPackage(context: BlogServiceContext) {
-  return createQuietPressExport(context.supabase);
+  return createQuietPressExport(context.supabase, context.resolveStorage);
 }
 
 export async function previewBlogMigrationPackage(
@@ -416,6 +404,7 @@ export async function importBlogMigrationPackage(
     context.supabase,
     migrationPackage,
     options,
+    context.resolveStorage,
   );
   revalidateAllContent();
   return result;

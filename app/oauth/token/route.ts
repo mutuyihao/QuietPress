@@ -11,7 +11,7 @@ import {
   getMcpResourceUrl,
   isRegisteredRedirectUri,
 } from "@/lib/mcp/oauth";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { withApiRoute } from "@/lib/api-response";
 import { logger } from "@/lib/logger";
 
@@ -74,7 +74,7 @@ export const POST = withApiRoute(
         );
       }
 
-      const service = createServiceClient();
+      const service = createServiceDataClient();
       const enabled = await getMcpEnabled(service);
       if (!enabled)
         return oauthError(

@@ -1,6 +1,7 @@
 import { notFound, permanentRedirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
+import { coverImageSource } from "@/lib/storage/media-url";
 import {
   getPostBySlug,
   getPublishedPostSlugs,
@@ -157,7 +158,11 @@ export default async function PostPage({ params }: PostPageProps) {
       {post.cover_image_url && (
         <div className="mb-12 sm:mb-16 overflow-hidden rounded-lg border border-border/30 aspect-video relative">
           <Image
-            src={post.cover_image_url}
+            src={coverImageSource(
+              post.cover_image_url,
+              siteUrl,
+              getDefaultSiteUrl(),
+            )}
             alt={post.title}
             fill
             className="object-cover transition-transform duration-700 ease-out hover:scale-[1.02]"

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
 import {
   apiError,
@@ -53,7 +53,7 @@ export const POST = withApiRoute(
         return apiError("INVALID_POST_ID", "Invalid postId", 400);
       }
 
-      const supabase = createPublicClient();
+      const supabase = createPublicDataClient();
       const { data: found, error: incrementError } = await supabase.rpc(
         "increment_post_views",
         { post_id: postId },

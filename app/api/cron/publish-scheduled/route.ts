@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import {
   apiError,
   apiInternalError,
@@ -35,7 +35,7 @@ export const GET = withApiRoute(
     }
 
     try {
-      const supabase = createServiceClient();
+      const supabase = createServiceDataClient();
 
       const { data: scheduledPosts, error: updateError } = await supabase
         .from("posts")

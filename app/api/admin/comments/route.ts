@@ -63,7 +63,9 @@ export const GET = withApiRoute(
     try {
       const { data: comments, error } = await session.supabase
         .from("comments")
-        .select("*, posts!inner(title, slug)")
+        .select(
+          "id, post_id, parent_id, author_name, content, status, created_at, posts!inner(title, slug)",
+        )
         .eq("status", status)
         .order("created_at", { ascending: false })
         .limit(100);

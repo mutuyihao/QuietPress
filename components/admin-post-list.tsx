@@ -17,6 +17,7 @@ import {
   CheckSquare,
   X,
 } from "lucide-react";
+import { getBatchSelection } from "@/lib/post-selection";
 import { formatDate } from "@/lib/blog-utils";
 import { batchUpdatePosts, batchDeletePosts } from "@/lib/actions";
 import type { PostWithTags, PostStatus } from "@/lib/types";
@@ -98,8 +99,11 @@ export function AdminPostList({ posts }: AdminPostListProps) {
     return matchesSearch && matchesTab;
   });
 
+  const { selected: visibleSelection, allSelected: allVisibleSelected } =
+    getBatchSelection(filteredPosts, selectedIds);
+
   const toggleSelectAll = () => {
-    if (selectedIds.size === filteredPosts.length) {
+    if (allVisibleSelected) {
       setSelectedIds(new Set());
     } else {
       setSelectedIds(new Set(filteredPosts.map((p) => p.id)));
@@ -117,11 +121,17 @@ export function AdminPostList({ posts }: AdminPostListProps) {
   };
 
   const handleBatchAction = (action: "publish" | "archive" | "delete") => {
-    if (selectedIds.size === 0) return;
+    if (visibleSelection.length === 0) return;
+    if (
+      action === "delete" &&
+      !window.confirm(`确认永久删除这 ${visibleSelection.length} 篇文章？
+${visibleSelection.map((post) => post.title).join("\n")}`)
+    )
+      return;
 
     startTransition(async () => {
       try {
-        const ids = Array.from(selectedIds);
+        const ids = visibleSelection.map((post) => post.id);
         const idSet = new Set(ids);
 
         if (action === "delete") {
@@ -129,7 +139,7 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           setSelectedIds(new Set());
           const result = await batchDeletePosts(ids);
           if (!result.success) throw new Error(result.error);
-          toast.success(`\u5df2\u5220\u9664 ${ids.length} \u7bc7\u6587\u7ae0`);
+          toast.success(`已删除 ${result.count} 篇文章`);
         } else {
           const status = action === "publish" ? "published" : "archived";
           applyOptimisticPosts({ type: "status", ids: idSet, status });
@@ -138,8 +148,8 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           if (!result.success) throw new Error(result.error);
           toast.success(
             action === "publish"
-              ? `\u5df2\u53d1\u5e03 ${ids.length} \u7bc7\u6587\u7ae0`
-              : `\u5df2\u5f52\u6863 ${ids.length} \u7bc7\u6587\u7ae0`,
+              ? `已发布 ${result.count} 篇文章`
+              : `已归档 ${result.count} 篇文章`,
           );
         }
         router.refresh();
@@ -158,7 +168,10 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           <SearchIcon className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/55" />
           <Input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIds(new Set());
+            }}
             placeholder="搜索文章标题、摘要或标签..."
             className="h-10 w-full rounded-lg border-border bg-background pl-10 text-sm font-sans shadow-none"
           />
@@ -169,7 +182,10 @@ export function AdminPostList({ posts }: AdminPostListProps) {
             <button
               type="button"
               key={tab.value}
-              onClick={() => setActiveTab(tab.value)}
+              onClick={() => {
+                setActiveTab(tab.value);
+                setSelectedIds(new Set());
+              }}
               className={cn(
                 "admin-tab flex h-8 shrink-0 items-center gap-1.5",
                 activeTab === tab.value ? "admin-tab-active" : "",
@@ -201,7 +217,10 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => {
+                setQuery("");
+                setSelectedIds(new Set());
+              }}
               className="mt-2 text-xs text-primary hover:underline"
             >
               清除搜索条件
@@ -228,20 +247,18 @@ export function AdminPostList({ posts }: AdminPostListProps) {
                       onClick={toggleSelectAll}
                       className={cn(
                         "inline-flex h-4 w-4 items-center justify-center rounded border-2 align-middle transition-all cursor-pointer",
-                        selectedIds.size === filteredPosts.length &&
-                          filteredPosts.length > 0
+                        allVisibleSelected
                           ? "bg-primary border-primary text-primary-foreground"
                           : "border-border hover:border-foreground/40",
                       )}
                       aria-label="全选文章"
                     >
-                      {selectedIds.size === filteredPosts.length &&
-                        filteredPosts.length > 0 && (
-                          <CheckSquare className="h-3 w-3" />
-                        )}
+                      {allVisibleSelected && (
+                        <CheckSquare className="h-3 w-3" />
+                      )}
                     </button>
                   </th>
-                  {selectedIds.size > 0 ? (
+                  {visibleSelection.length > 0 ? (
                     <th colSpan={5} className="h-14 px-3 py-0 align-middle">
                       <div className="flex items-center gap-3">
                         <button
@@ -253,7 +270,7 @@ export function AdminPostList({ posts }: AdminPostListProps) {
                           <X className="h-4 w-4" />
                         </button>
                         <span className="text-sm font-medium text-foreground">
-                          已选 {selectedIds.size} 篇
+                          已选 {visibleSelection.length} 篇
                         </span>
                         <div className="flex-1" />
                         <Button

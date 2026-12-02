@@ -49,9 +49,7 @@ describe("updateBlogPost", () => {
     const posts = {
       getById: vi.fn().mockResolvedValue(existingPost),
       findSlugsByPrefix: vi.fn().mockResolvedValue([]),
-      addSlugRedirect: vi.fn().mockResolvedValue(undefined),
-      update: vi.fn().mockResolvedValue(undefined),
-      saveRevision: vi.fn().mockResolvedValue(undefined),
+      saveEdit: vi.fn().mockResolvedValue(undefined),
     };
 
     vi.mocked(createRepositories).mockReturnValue({
@@ -65,14 +63,12 @@ describe("updateBlogPost", () => {
       { id: "post-id", title: "New Title" },
     );
 
-    expect(posts.addSlugRedirect).toHaveBeenCalledWith(
+    expect(posts.saveEdit).toHaveBeenCalledWith(
       "post-id",
-      "stable-slug",
+      { title: "New Title", slug: "new-title" },
+      "user-id",
+      null,
     );
-    expect(posts.update).toHaveBeenCalledWith("post-id", {
-      title: "New Title",
-      slug: "new-title",
-    });
     expect(revalidatePostContent).toHaveBeenCalledWith(
       "new-title",
       "stable-slug",

@@ -1,6 +1,27 @@
 import { createClient } from "@/lib/supabase/server";
+import { getInstallationConfig } from "@/lib/install/config";
+import {
+  getApplicationExecutor,
+  createSqlDataClient,
+} from "@/lib/db/application";
+import { OWNER_SESSION_COOKIE, readOwnerSession } from "@/lib/auth/owner";
+import { cookies } from "next/headers";
 
 export async function getAdminSession() {
+  const config = getInstallationConfig();
+  if (config && config.provider !== "supabase") {
+    const db = getApplicationExecutor(config);
+    const user = await readOwnerSession(
+      db,
+      (await cookies()).get(OWNER_SESSION_COOKIE)?.value,
+    );
+    if (!user) return null;
+    return {
+      supabase: createSqlDataClient(config, "admin", user.id),
+      user,
+      adminProfile: { user_id: user.id, role: "admin" },
+    };
+  }
   const supabase = await createClient();
   const {
     data: { user },
@@ -17,7 +38,7 @@ export async function getAdminSession() {
     .eq("user_id", user.id)
     .maybeSingle();
 
-  if (adminError || !adminProfile) {
+  if (adminError || !adminProfile || adminProfile.role !== "admin") {
     return null;
   }
 

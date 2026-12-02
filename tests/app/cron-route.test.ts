@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/cron/publish-scheduled/route";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { revalidatePostContent } from "@/lib/blog/revalidation";
 
-vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
+vi.mock("@/lib/db/service", () => ({ createServiceDataClient: vi.fn() }));
 vi.mock("@/lib/blog/revalidation", () => ({ revalidatePostContent: vi.fn() }));
 vi.mock("@/lib/audit-log", () => ({ logAdminAction: vi.fn() }));
 
@@ -31,7 +31,7 @@ describe("scheduled publication", () => {
     async (secret, authorization) => {
       vi.stubEnv("CRON_SECRET", secret);
       expect((await publishScheduled(authorization)).status).toBe(401);
-      expect(createServiceClient).not.toHaveBeenCalled();
+      expect(createServiceDataClient).not.toHaveBeenCalled();
     },
   );
 
@@ -43,7 +43,7 @@ describe("scheduled publication", () => {
     const eq = vi.fn(() => ({ lte }));
     const update = vi.fn(() => ({ eq }));
     const from = vi.fn(() => ({ update }));
-    vi.mocked(createServiceClient).mockReturnValue({ from } as never);
+    vi.mocked(createServiceDataClient).mockReturnValue({ from } as never);
 
     const response = await publishScheduled("bearer test-secret");
 

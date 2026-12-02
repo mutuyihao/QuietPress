@@ -41,6 +41,8 @@ export function getStorageUsageSourceLabel(source: string | null): string {
       return "Supabase storage.objects 聚合";
     case "supabase-storage-api-scan":
       return "Supabase Storage API 扫描";
+    case "local-directory":
+      return "本机媒体目录";
     case "s3-list-objects":
       return "S3 ListObjectsV2 扫描";
     default:

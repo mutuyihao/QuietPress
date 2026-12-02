@@ -2,22 +2,26 @@
 
 ## 概览
 
-QuietPress 是一个 Next.js App Router 应用，公开博客和后台管理共用同一个代码库。Supabase 提供 Auth、Postgres、RLS 和默认对象存储；上传层也支持 S3 兼容服务和 Cloudflare R2。
+QuietPress 的公开博客和后台管理共用一个 Next.js App Router 应用。业务层使用仓储与窄接口 `DataClient`。运行配置决定数据库、身份提供方和对象存储。
 
 ```text
-Browser
-  -> Next.js App Router
-    -> Server Components / Route Handlers / Server Actions
-      -> Supabase Auth + Postgres + Storage
-      -> Optional S3/R2 object storage
+首次请求
+  ├─ 无运行配置 → /install → 校验部署者密钥 → 数据库迁移与建号 → 持久保存配置
+  └─ 已有运行配置 → 公开站点 / 管理员登录
+                     ├─ Supabase → Auth、PostgREST、Postgres RLS
+                     └─ SQLite / D1 / PostgreSQL → 服务端访问控制与管理员会话
 ```
+
+原生 SQL 后端共用字段与访问规则，SQLite 和 D1 复用同一 SQL 方言。普通 PostgreSQL 使用参数化 SQL、事务和专用 `quietpress` schema。数据库适配器分别负责原生 SQLite 文件句柄、D1 REST 请求与 PostgreSQL 连接池。管理员凭据使用 scrypt 哈希，Cookie 携带不透明会话令牌，数据库只保存令牌哈希。Supabase 安装仍由原来的 Auth 与 RLS 策略保护。
 
 ## 目录结构
 
 ```text
 app/                  Next.js 路由、布局、API route handlers
 components/           UI 组件、后台组件、编辑器、媒体库、评论组件
-lib/                  查询、验证、仓库层、Supabase 客户端、存储适配器
+lib/db/               数据接口、仓储、SQL 方言及迁移版本记录
+lib/install/          安装配置和初始化流程
+lib/storage/          本地、Supabase 和 S3/R2 媒体适配器
 supabase/migrations/  数据库、RLS、RPC、Storage bucket 迁移
 docs/                 项目文档
 .github/workflows/   GitHub Actions CI
@@ -49,7 +53,7 @@ docs/                 项目文档
 - `/admin/storage`: 存储 provider、配额和用量。
 - `/admin/settings`: 站点设置、社交链接、关于页、上传压缩参数。
 
-后台访问由 `proxy.ts` 和 `lib/admin-auth.ts` 保护；真正的数据访问仍由 Supabase RLS 防护。
+后台访问统一通过 `proxy.ts` 和 `lib/admin-auth.ts` 校验。Supabase 连接保留 RLS，其他后端按公开、管理员和服务端三种访问范围执行查询。
 
 ## API 路由
 
@@ -121,7 +125,8 @@ Markdown 由 `lib/blog-utils.ts` 处理：
 
 存储适配器位于 `lib/storage`：
 
-- `SupabaseStorage`: 默认 provider，使用 `blog-images` bucket。
+- `LocalStorage`: 将图片保存在自托管数据目录，由站内 `/media/` 提供访问。
+- `SupabaseStorage`: Supabase 默认 provider，使用 `blog-images` bucket。
 - `S3Storage`: S3 兼容 provider，可用于 AWS S3、MinIO、Backblaze B2。
 - `r2`: 使用同一个 S3 适配器，Cloudflare R2 endpoint 会启用 path-style。
 
@@ -157,10 +162,10 @@ MCP tool 不直接绕过权限层：每次调用都要求有效 Bearer token、�
 
 ## 安全边界
 
-- Supabase RLS 是最终数据权限边界。
-- 后台路由通过 Supabase session 和 `admin_profiles` 校验。
+- Supabase 使用 RLS。SQLite、D1 和原生 PostgreSQL 通过服务器私有数据库连接、列白名单和行可见性规则控制访问。
+- 后台路由同时验证会话和管理员身份。原生 SQL 管理员改密后会撤销旧会话。
 - 单管理员模式是当前产品约束。
-- 登录、评论、搜索、浏览事件和 MCP 入口使用 Supabase `rate_limits` 表做持久化限流；服务端配置缺失时降级为进程内存限流。
+- 登录、评论、搜索、浏览事件和 MCP 入口在所选数据库中持久记录限流状态，数据库暂时不可用时降级为进程内存限流。
 - 评论 IP、限流指纹和审计 IP/UA 只保存带盐哈希；生产环境必须设置 `IP_HASH_SECRET`，启动校验会拒绝缺失配置。
 - 自托管反向代理可通过 `TRUSTED_PROXY_HOPS` 控制从 `X-Forwarded-For` 右侧选取可信客户端 IP。
 - 评论和 Markdown 输出有 HTML 消毒。
@@ -194,7 +199,7 @@ Docker：
 - 没有多管理员、角色、邀请或权限矩阵。
 - 当前自动化测试覆盖发布关键纯逻辑和安全边界；浏览器端 E2E 仍以手动 smoke test 为主。
 - OAuth/MCP 端点保留协议规定的 JSON 结构；自有 API route 使用 `{ ok, data/error }` envelope。
-- 持久化限流依赖 Supabase service role；服务端配置缺失时会降级为进程内存限流。
+- 持久化限流使用当前数据库的服务端访问范围。数据库故障期间的内存降级按各进程独立计算。
 - 邮件订阅前台入口已隐藏；后端仅保留邮箱记录接口，不包含邮件发送、双重确认或退订流程。
 - 文章修订历史支持查看，但尚未支持 diff 和恢复。
 - 许可证尚未选择，公开发布前需要决定。

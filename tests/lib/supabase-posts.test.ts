@@ -210,24 +210,35 @@ describe("manual post publication", () => {
     const rpc = vi.fn().mockResolvedValue({ error: null });
     const repository = new SupabasePostRepository({ rpc } as never);
 
-    await repository.update("archive", {
-      status: "published",
-      title: "Revised",
-      coverImageUrl: null,
-    });
+    await repository.saveEdit(
+      "archive",
+      {
+        status: "published",
+        title: "Revised",
+        coverImageUrl: null,
+      },
+      "owner",
+      ["tag"],
+    );
     await repository.updateStatus(["archive", "draft"], "published");
 
     expect(rpc.mock.calls).toEqual([
       [
-        "quietpress_update_post_status",
+        "quietpress_save_post",
         {
-          post_ids: ["archive"],
-          next_status: "published",
-          post_fields: { title: "Revised", cover_image_url: null },
+          post_id: "archive",
+          is_new: false,
+          editor_id: "owner",
+          tag_ids: ["tag"],
+          post_fields: {
+            title: "Revised",
+            cover_image_url: null,
+            status: "published",
+          },
         },
       ],
       [
-        "quietpress_update_post_status",
+        "quietpress_update_post_status_rows",
         {
           post_ids: ["archive", "draft"],
           next_status: "published",

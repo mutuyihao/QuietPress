@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { BlogServiceContext } from "@/lib/blog-service";
 import {
   getImageUploadConfig,
   getImageUploadMaxSizeBytes,
@@ -45,10 +45,13 @@ async function fetchRemoteImage(url: string, maxSizeBytes: number) {
 }
 
 export async function uploadBlogMediaFromUrl(
-  context: { supabase: SupabaseClient },
+  context: BlogServiceContext,
   input: { url: string; folder?: string },
 ) {
-  const activeStorage = await getActiveStorage(context.supabase);
+  const activeStorage = await getActiveStorage(
+    context.supabase,
+    context.resolveStorage,
+  );
   const uploadConfig = getImageUploadConfig(activeStorage.settings);
   const maxSizeBytes = getImageUploadMaxSizeBytes(uploadConfig);
   const { buffer, contentType } = await fetchRemoteImage(

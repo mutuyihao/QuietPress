@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+export const POST_VISIBILITY_CACHE_TAG = "post-visibility";
+
 const MAX_CACHE_TAG_LENGTH = 256;
 const POST_CACHE_TAG_PREFIX = "post:";
 const MAX_POST_CACHE_TAG_SLUG_LENGTH =

@@ -15,7 +15,11 @@ export function validateSameOriginRequest(request: NextRequest | Request) {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(method)) return null;
 
   const requestUrl = new URL(request.url);
-  const expectedHost = requestUrl.host.toLowerCase();
+  // Next normalizes loopback URLs to localhost and standalone servers may use an
+  // internal listen address. Host is the HTTP authority the browser addressed.
+  const expectedHost = (
+    request.headers.get("host") || requestUrl.host
+  ).toLowerCase();
   const originHost = hostFromHeader(request.headers.get("origin"));
   const refererHost = hostFromHeader(request.headers.get("referer"));
 

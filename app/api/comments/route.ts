@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 import sanitizeHtml from "sanitize-html";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
 import {
@@ -27,7 +27,7 @@ interface PublicComment {
 }
 
 async function getCommentsEnabled(
-  supabase: ReturnType<typeof createPublicClient>,
+  supabase: ReturnType<typeof createPublicDataClient>,
 ): Promise<boolean> {
   const { data, error } = await supabase
     .from("site_settings")
@@ -104,7 +104,7 @@ export const GET = withApiRoute(
         });
       }
 
-      const supabase = createPublicClient();
+      const supabase = createPublicDataClient();
       const now = new Date().toISOString();
 
       const [commentsEnabled, post] = await Promise.all([
@@ -269,7 +269,7 @@ export const POST = withApiRoute(
         "comment-ip",
       );
 
-      const supabase = createPublicClient();
+      const supabase = createPublicDataClient();
       const now = new Date().toISOString();
 
       const [commentsEnabled, post] = await Promise.all([
@@ -309,19 +309,15 @@ export const POST = withApiRoute(
         }
       }
 
-      const { data: comment, error } = await supabase
-        .from("comments")
-        .insert({
-          post_id: postId,
-          parent_id: normalizedParentId,
-          author_name: normalizedAuthorName || "Anonymous",
-          author_email: normalizedAuthorEmail || null,
-          content: sanitizedContent,
-          status: "pending",
-          ip_hash: ipHash,
-        })
-        .select()
-        .single();
+      const { error } = await supabase.from("comments").insert({
+        post_id: postId,
+        parent_id: normalizedParentId,
+        author_name: normalizedAuthorName || "Anonymous",
+        author_email: normalizedAuthorEmail || null,
+        content: sanitizedContent,
+        status: "pending",
+        ip_hash: ipHash,
+      });
 
       if (error) {
         if (error.code === "42P01") {
@@ -338,7 +334,7 @@ export const POST = withApiRoute(
         );
       }
 
-      return apiOk({ comment });
+      return apiOk({ accepted: true }, { status: 202 });
     } catch (err) {
       return apiInternalError(
         "COMMENT_SUBMIT_FAILED",

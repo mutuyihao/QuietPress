@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/view-event/route";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 
 vi.mock("@/lib/rate-limit", () => ({
   checkRateLimitForRequest: vi.fn(),
 }));
 
-vi.mock("@/lib/supabase/public", () => ({
-  createPublicClient: vi.fn(),
+vi.mock("@/lib/db/public", () => ({
+  createPublicDataClient: vi.fn(),
 }));
 
 const POST_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -41,10 +41,10 @@ function mockSupabase({
   const insert = vi.fn().mockResolvedValue({ error: insertError });
   const from = vi.fn().mockReturnValue({ insert });
 
-  vi.mocked(createPublicClient).mockReturnValue({
+  vi.mocked(createPublicDataClient).mockReturnValue({
     rpc,
     from,
-  } as unknown as ReturnType<typeof createPublicClient>);
+  } as unknown as ReturnType<typeof createPublicDataClient>);
 
   return { from, insert, rpc };
 }

@@ -1,6 +1,7 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import type { ArchivePost, PostStatus, PostWithTags, Tag } from "@/lib/types";
 import type {
+  ChangedPost,
   PostRepository,
   CreatePostInput,
   UpdatePostInput,
@@ -108,7 +109,7 @@ function getEmbeddedPost(row: PostTagWithPostRow): NestedPostRow | null {
 }
 
 async function attachTags(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   posts: PostRow[],
 ): Promise<PostWithTags[]> {
   if (posts.length === 0) return [];
@@ -139,7 +140,7 @@ async function attachTags(
 }
 
 export class SupabasePostRepository implements PostRepository {
-  constructor(private supabase: SupabaseClient) {}
+  constructor(private supabase: DataClient) {}
 
   private async getPostByIdInternal(
     id: string,
@@ -485,97 +486,63 @@ export class SupabasePostRepository implements PostRepository {
   }
 
   async create(input: CreatePostInput): Promise<{ id: string }> {
-    const { tagIds, ...postData } = input;
-
-    const { data: post, error } = await this.supabase
-      .from("posts")
-      .insert({
-        title: postData.title,
-        slug: postData.slug,
-        excerpt: postData.excerpt,
-        content_markdown: postData.contentMarkdown,
-        cover_image_url: postData.coverImageUrl,
-        status: postData.status,
-        seo_title: postData.seoTitle,
-        seo_description: postData.seoDescription,
-        canonical_url: postData.canonicalUrl,
-        noindex: postData.noindex,
-        reading_time_minutes: postData.readingTimeMinutes,
-        published_at: postData.publishedAt,
-        author_id: postData.authorId,
-      })
-      .select()
-      .single();
-
-    if (error) throw new Error(error.message);
-
-    if (tagIds.length > 0) {
-      await this.supabase
-        .from("post_tags")
-        .insert(tagIds.map((tagId) => ({ post_id: post.id, tag_id: tagId })));
-    }
-
-    return { id: post.id };
-  }
-
-  async update(id: string, input: UpdatePostInput): Promise<void> {
-    const payload: PostUpdatePayload = {};
-
-    if (input.title !== undefined) payload.title = input.title;
-    if (input.slug !== undefined) payload.slug = input.slug;
-    if (input.excerpt !== undefined) payload.excerpt = input.excerpt;
-    if (input.contentMarkdown !== undefined)
-      payload.content_markdown = input.contentMarkdown;
-    if (input.coverImageUrl !== undefined)
-      payload.cover_image_url = input.coverImageUrl;
-    if (input.seoTitle !== undefined) payload.seo_title = input.seoTitle;
-    if (input.seoDescription !== undefined)
-      payload.seo_description = input.seoDescription;
-    if (input.canonicalUrl !== undefined)
-      payload.canonical_url = input.canonicalUrl;
-    if (input.noindex !== undefined) payload.noindex = input.noindex;
-    if (input.readingTimeMinutes !== undefined)
-      payload.reading_time_minutes = input.readingTimeMinutes;
-    if (input.status !== undefined) {
-      await this.updateStatus([id], input.status, payload);
-      return;
-    }
-
-    if (Object.keys(payload).length > 0) {
-      const { error } = await this.supabase
-        .from("posts")
-        .update(payload)
-        .eq("id", id);
-
-      if (error) throw new Error(error.message);
-    }
-  }
-
-  async addSlugRedirect(postId: string, slug: string): Promise<void> {
-    const normalizedSlug = slug.trim();
-    if (!normalizedSlug) return;
-
-    const { error } = await this.supabase.from("post_slug_redirects").upsert(
-      {
-        post_id: postId,
-        slug: normalizedSlug,
-      },
-      { onConflict: "slug", ignoreDuplicates: true },
+    const id = crypto.randomUUID();
+    await this.persistEdit(
+      id,
+      input,
+      input.authorId,
+      input.tagIds,
+      true,
+      input.publishedAt,
     );
+    return { id };
+  }
 
+  async saveEdit(
+    id: string,
+    input: UpdatePostInput,
+    editorId: string,
+    tagIds: string[] | null,
+  ) {
+    await this.persistEdit(id, input, editorId, tagIds, false);
+  }
+
+  private async persistEdit(
+    id: string,
+    input: UpdatePostInput,
+    editorId: string,
+    tagIds: string[] | null,
+    isNew: boolean,
+    publishedAt?: string | null,
+  ) {
+    const fields = Object.fromEntries(
+      Object.entries({
+        title: input.title,
+        slug: input.slug,
+        excerpt: input.excerpt,
+        content_markdown: input.contentMarkdown,
+        cover_image_url: input.coverImageUrl,
+        status: input.status,
+        seo_title: input.seoTitle,
+        seo_description: input.seoDescription,
+        canonical_url: input.canonicalUrl,
+        noindex: input.noindex,
+        reading_time_minutes: input.readingTimeMinutes,
+        published_at: publishedAt,
+      }).filter(([, value]) => value !== undefined),
+    );
+    const { error } = await this.supabase.rpc("quietpress_save_post", {
+      post_id: id,
+      post_fields: fields,
+      editor_id: editorId,
+      tag_ids: tagIds,
+      is_new: isNew,
+    });
     if (error) throw new Error(error.message);
   }
 
   async delete(id: string): Promise<{ slug: string | null }> {
-    const { data: post } = await this.supabase
-      .from("posts")
-      .select("slug")
-      .eq("id", id)
-      .single();
-
-    const { error } = await this.supabase.from("posts").delete().eq("id", id);
-
-    if (error) throw new Error(error.message);
+    const [post] = await this.deleteBatch([id]);
     return { slug: post?.slug ?? null };
   }
 
@@ -583,21 +550,29 @@ export class SupabasePostRepository implements PostRepository {
     ids: string[],
     status: PostStatus,
     fields: PostUpdatePayload = {},
-  ): Promise<void> {
-    if (ids.length === 0) return;
-    const { error } = await this.supabase.rpc("quietpress_update_post_status", {
-      post_ids: ids,
-      next_status: status,
-      post_fields: fields,
-    });
-
+  ): Promise<ChangedPost[]> {
+    if (ids.length === 0) return [];
+    const { data, error } = await this.supabase.rpc(
+      "quietpress_update_post_status_rows",
+      {
+        post_ids: ids,
+        next_status: status,
+        post_fields: fields,
+      },
+    );
     if (error) throw new Error(error.message);
+    return data ?? [];
   }
 
-  async deleteBatch(ids: string[]): Promise<void> {
-    const { error } = await this.supabase.from("posts").delete().in("id", ids);
-
+  async deleteBatch(ids: string[]): Promise<ChangedPost[]> {
+    if (!ids.length) return [];
+    const { data, error } = await this.supabase
+      .from("posts")
+      .delete()
+      .in("id", ids)
+      .select("id,slug");
     if (error) throw new Error(error.message);
+    return data ?? [];
   }
 
   async incrementViews(id: string): Promise<void> {
@@ -609,16 +584,6 @@ export class SupabasePostRepository implements PostRepository {
     }
   }
 
-  async setTags(postId: string, tagIds: string[]): Promise<void> {
-    await this.supabase.from("post_tags").delete().eq("post_id", postId);
-
-    if (tagIds.length > 0) {
-      await this.supabase
-        .from("post_tags")
-        .insert(tagIds.map((tagId) => ({ post_id: postId, tag_id: tagId })));
-    }
-  }
-
   async getSlug(id: string): Promise<string | null> {
     const { data } = await this.supabase
       .from("posts")
@@ -627,24 +592,5 @@ export class SupabasePostRepository implements PostRepository {
       .single();
 
     return data?.slug ?? null;
-  }
-
-  /** For revision saving — direct access needed beyond the PostRepository interface */
-  async saveRevision(
-    postId: string,
-    data: {
-      title: string;
-      contentMarkdown: string;
-      excerpt: string | null;
-      userId: string;
-    },
-  ): Promise<void> {
-    await this.supabase.from("post_revisions").insert({
-      post_id: postId,
-      title: data.title,
-      content_markdown: data.contentMarkdown,
-      excerpt: data.excerpt,
-      created_by: data.userId,
-    });
   }
 }

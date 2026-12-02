@@ -48,6 +48,8 @@ export interface PaginatedResult<T> {
 
 export type SiteSettingsUpdateInput = Partial<Omit<SiteSettings, "id">>;
 
+export type ChangedPost = { id: string; slug: string };
+
 export interface PostRepository {
   list(
     page?: number,
@@ -72,23 +74,17 @@ export interface PostRepository {
     limit?: number,
   ): Promise<PostWithTags[]>;
   create(input: CreatePostInput): Promise<{ id: string }>;
-  update(id: string, input: UpdatePostInput): Promise<void>;
-  addSlugRedirect(postId: string, slug: string): Promise<void>;
-  delete(id: string): Promise<{ slug: string | null }>;
-  updateStatus(ids: string[], status: PostStatus): Promise<void>;
-  deleteBatch(ids: string[]): Promise<void>;
-  incrementViews(id: string): Promise<void>;
-  setTags(postId: string, tagIds: string[]): Promise<void>;
-  getSlug(id: string): Promise<string | null>;
-  saveRevision(
-    postId: string,
-    data: {
-      title: string;
-      contentMarkdown: string;
-      excerpt: string | null;
-      userId: string;
-    },
+  saveEdit(
+    id: string,
+    input: UpdatePostInput,
+    editorId: string,
+    tagIds: string[] | null,
   ): Promise<void>;
+  delete(id: string): Promise<{ slug: string | null }>;
+  updateStatus(ids: string[], status: PostStatus): Promise<ChangedPost[]>;
+  deleteBatch(ids: string[]): Promise<ChangedPost[]>;
+  incrementViews(id: string): Promise<void>;
+  getSlug(id: string): Promise<string | null>;
 }
 
 export interface TagRepository {

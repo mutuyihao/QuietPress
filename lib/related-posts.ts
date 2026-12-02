@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { unstable_cache } from "next/cache";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 import { mapNestedPost, POST_WITH_TAGS_SELECT } from "@/lib/db/supabase/posts";
 import type { PostWithTags } from "@/lib/types";
 
@@ -15,7 +15,7 @@ const getRelatedPostsCached = unstable_cache(
     const tagIds = tagKey ? tagKey.split(",") : [];
     if (tagIds.length === 0) return [];
 
-    const supabase = createPublicClient();
+    const supabase = createPublicDataClient();
 
     // Find posts sharing at least one tag, excluding current post
     const { data: relatedPostTags } = await supabase

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/search/route";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 
 const SEARCH_QUERY = "\u6df1\u8272";
 const SEARCH_TITLE =
@@ -9,8 +9,8 @@ const SEARCH_TITLE =
 const SEARCH_EXCERPT =
   "\u89e3\u51b3\u9875\u9762\u52a0\u8f7d\u65f6\u7684\u4e3b\u9898\u95ea\u70c1\u3002";
 
-vi.mock("@/lib/supabase/public", () => ({
-  createPublicClient: vi.fn(),
+vi.mock("@/lib/db/public", () => ({
+  createPublicDataClient: vi.fn(),
 }));
 
 function createSearchRequest(query: string): NextRequest {
@@ -38,9 +38,9 @@ function mockSearchResults() {
     error: null,
   });
 
-  vi.mocked(createPublicClient).mockReturnValue({
+  vi.mocked(createPublicDataClient).mockReturnValue({
     rpc,
-  } as unknown as ReturnType<typeof createPublicClient>);
+  } as unknown as ReturnType<typeof createPublicDataClient>);
 
   return { rpc };
 }

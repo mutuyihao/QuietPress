@@ -21,3 +21,7 @@ next-env.d.ts
 temp_*.html
 .DS_Store
 Thumbs.db
+
+# Private installer credentials and lock
+.quietpress/
+.quietpress-tools/

@@ -8,7 +8,7 @@
     "dev:setup": "node scripts/dev-setup.mjs",
     "db:apply": "node scripts/bootstrap-vercel.mjs --apply",
     "bootstrap:vercel": "node scripts/bootstrap-vercel.mjs",
-    "build": "next build",
+    "build": "node scripts/db-cli.mjs --build-only && next build && node scripts/verify-build.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -16,7 +16,9 @@
     "test:run": "vitest run",
     "test:release": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test:run",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "setup:key": "node scripts/setup-key.mjs",
+    "db:migrate": "node scripts/db-cli.mjs"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -101,6 +103,7 @@
     "tailwindcss": "^4.2.0",
     "tw-animate-css": "1.3.3",
     "typescript": "5.7.3",
-    "vitest": "^4.1.9"
+    "vitest": "^4.1.9",
+    "rolldown": "1.0.3"
   }
 }

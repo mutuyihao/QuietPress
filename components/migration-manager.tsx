@@ -16,6 +16,7 @@ import type {
   MigrationTagAction,
   QuietPressExportV1,
 } from "@/lib/migration/types";
+import { MAX_IMPORT_JSON_BYTES } from "@/lib/migration/limits";
 import { readApiJson } from "@/lib/api-client";
 import { DEFAULT_LOCALE } from "@/lib/date-format";
 import { Button } from "@/components/ui/button";
@@ -36,8 +37,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-const MAX_CLIENT_IMPORT_BYTES = 10 * 1024 * 1024;
 
 interface ImportResult {
   database: {
@@ -76,7 +75,7 @@ function getCandidatePackage(raw: unknown): QuietPressExportV1 {
 }
 
 async function readJsonFile(file: File): Promise<QuietPressExportV1> {
-  if (file.size > MAX_CLIENT_IMPORT_BYTES) {
+  if (file.size > MAX_IMPORT_JSON_BYTES) {
     throw new Error("导入包不能超过 10MB");
   }
 
@@ -188,6 +187,31 @@ export function MigrationManager() {
   const [result, setResult] = useState<ImportResult | null>(null);
   const [isPreviewPending, startPreviewTransition] = useTransition();
   const [isImportPending, startImportTransition] = useTransition();
+  const [isExportPending, startExportTransition] = useTransition();
+  const downloadExport = () =>
+    startExportTransition(async () => {
+      try {
+        const response = await fetch("/api/admin/migration/export");
+        if (!response.ok) await readApiJson(response);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "quietpress-export-v1.json";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (
+          response.headers.get("X-QuietPress-Media-Library") === "unconfigured"
+        ) {
+          toast.warning(
+            "来源站没有配置媒体存储。已导出站点内容和文章图片链接，媒体库未列举。",
+          );
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "导出失败");
+      }
+    });
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -272,10 +296,8 @@ export function MigrationManager() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Button asChild>
-              <a href="/api/admin/migration/export" download>
-                下载 quietpress-export-v1.json
-              </a>
+            <Button onClick={downloadExport} disabled={isExportPending}>
+              {isExportPending ? "正在导出…" : "下载 quietpress-export-v1.json"}
             </Button>
           </CardContent>
         </Card>

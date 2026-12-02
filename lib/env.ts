@@ -1,4 +1,8 @@
+import { getInstallationConfig } from "@/lib/install/config";
+
 export function getSupabaseUrl(): string {
+  const config = getInstallationConfig();
+  if (config?.provider === "supabase") return config.url;
   const value = process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (!value) {
     throw new Error(
@@ -9,6 +13,8 @@ export function getSupabaseUrl(): string {
 }
 
 export function getSupabaseAnonKey(): string {
+  const config = getInstallationConfig();
+  if (config?.provider === "supabase") return config.anonKey;
   const value =
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -21,6 +27,8 @@ export function getSupabaseAnonKey(): string {
 }
 
 export function getSupabaseServiceRoleKey(): string {
+  const config = getInstallationConfig();
+  if (config?.provider === "supabase") return config.serviceKey;
   const value =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   if (!value) {
@@ -32,7 +40,8 @@ export function getSupabaseServiceRoleKey(): string {
 }
 
 export function getIpHashSecret(): string {
-  const value = process.env.IP_HASH_SECRET;
+  const value =
+    getInstallationConfig()?.ipHashSecret || process.env.IP_HASH_SECRET;
   if (value) return value;
 
   if (process.env.NODE_ENV === "production") {
@@ -50,7 +59,8 @@ export function getDefaultSiteUrl(): string {
       process.env.VERCEL_PROJECT_PRODUCTION_URL) ||
     process.env.VERCEL_URL;
   return normalizeSiteUrl(
-    process.env.NEXT_PUBLIC_SITE_URL ||
+    getInstallationConfig()?.siteUrl ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
       (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000"),
   );
 }

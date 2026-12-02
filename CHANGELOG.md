@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added a first-run installer with local SQLite, standalone PostgreSQL, Supabase and Cloudflare D1, plus an explicit schema migration command for each backend.
+- Added persistent local media and file-backed configuration for self-hosted installations.
+- Made editor saves atomic across content, tags, redirects and revisions, corrected batch selection after filtering, and tightened comment submission and public field access.
+- Validated migration export completeness and import capacity before offering the file for download.
+
 - Added repeatable local Supabase setup and CI checks for administration and public posts.
 - Scoped automatic schema updates to Vercel Production, preserved historical migration checksums and replaced the shared first-login password.
 - Aligned manual publication timestamps across the editor, bulk actions and MCP.

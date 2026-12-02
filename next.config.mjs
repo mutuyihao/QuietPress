@@ -99,7 +99,17 @@ const baseSecurityHeaders = [
 const nextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  outputFileTracingExcludes: {
+    "/*": [
+      "./.quietpress/**/*",
+      "./.quietpress-tools/**/*",
+      "./.git/**/*",
+      "./.env",
+      "./.env.*",
+    ],
+  },
   outputFileTracingIncludes: {
+    "/api/install": ["./supabase/migrations/*.sql"],
     "**/opengraph-image*": ogFontTraceIncludes,
   },
   allowedDevOrigins: ["172.18.0.1"],
