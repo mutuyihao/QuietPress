@@ -1,4 +1,5 @@
 {
+  "buildCommand": "node scripts/bootstrap-vercel.mjs && pnpm build",
   "crons": [
     {
       "path": "/api/cron/publish-scheduled",

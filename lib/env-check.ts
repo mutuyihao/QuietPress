@@ -26,10 +26,6 @@ function collectEnvIssues(): string[] {
     }
   }
 
-  if (process.env.NODE_ENV === "production" && !process.env.CRON_SECRET) {
-    issues.push("Missing required environment variable: CRON_SECRET");
-  }
-
   const storageProvider = normalizeStorageProvider(
     process.env.STORAGE_PROVIDER || "supabase",
   );

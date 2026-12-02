@@ -11,20 +11,20 @@
 - [ ] `pnpm typecheck` 通过。
 - [ ] `pnpm test:run` 通过。
 - [ ] `pnpm test:release` 通过。
-- [ ] 本地 `$env:SKIP_SUPABASE_BOOTSTRAP='1'; pnpm build` 通过。
+- [ ] 本地 `pnpm build` 通过。
 - [ ] 构建输出没有动态字体加载超时或远程字体获取失败。
 - [ ] `/api/health` 在目标环境返回 `healthy`。
 - [ ] Vercel 一键部署 bootstrap 成功，或手动 Supabase migration 已执行。
 - [ ] 如果启用 AI/MCP，确认 `/admin/ai-access` 可打开，`/.well-known/oauth-authorization-server` 包含 `registration_endpoint`。
 - [ ] 第一个管理员可以登录 `/admin`。
-- [ ] Vercel bootstrap 创建的临时密码已在 `/admin/account` 修改。
+- [ ] 新站使用独立的管理员密码，已有站升级后可用原账号登录。
 - [ ] 上传图片、发布文章、评论审核、站点设置保存均通过手动 smoke test。
 
 ## GitHub 仓库
 
 - [ ] 仓库名和描述使用 `QuietPress`。
 - [ ] README Deploy Button 使用正确的 canonical `repository-url`。
-- [ ] README 明确 Deploy Button 是快照式复制，不会自动跟随 canonical 仓库更新。
+- [ ] README 区分作者生产分支和部署者自选的稳定版升级 PR。
 - [ ] 默认分支为 `main`。
 - [ ] 启用 branch protection，要求 CI 通过后合并。
 - [ ] Dependabot 已启用，并覆盖 npm 依赖和 GitHub Actions。
@@ -34,68 +34,11 @@
 
 ## CI 检查
 
-当前 workflow 位于 `.github/workflows/ci.yml`：
-
-- `pnpm install --frozen-lockfile`
-- `pnpm format:check`
-- `pnpm lint`
-- `pnpm typecheck`
-- `pnpm test:run`
-- `pnpm test:release`
-- `SKIP_SUPABASE_BOOTSTRAP=1 pnpm build`
-- `pnpm audit --audit-level high`（位于单独的 `Dependency Audit` workflow）
-
-CI 使用占位 Supabase 环境变量，并显式设置 `SKIP_SUPABASE_BOOTSTRAP=1`，避免 pull request 或普通 push 构建触碰真实 Supabase。生产运行期会通过 `instrumentation.ts` 校验服务端 secret、`IP_HASH_SECRET`、`CRON_SECRET` 和存储 provider 配置；如果后续构建阶段需要真实 Supabase 数据，请在 GitHub Actions repository secrets 中配置真实值，并在 workflow 中引用。
+CI 使用 GitHub runner 上的 Docker 和本地 Supabase 完成安装、重复初始化、数据库回归、构建、文章及后台登录检查。生产密钥仅配置在目标环境中。[CI 工作流](../.github/workflows/ci.yml)
 
 ## 部署环境变量
 
-生产环境至少需要：
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SITE_URL=
-NEXT_PUBLIC_LOCALE=
-IP_HASH_SECRET=
-```
-
-Supabase public key 二选一：
-
-```env
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
-```
-
-服务端 Supabase secret 二选一。AI/MCP、OAuth、DCR、审计和 Vercel bootstrap 需要：
-
-```env
-SUPABASE_SERVICE_ROLE_KEY=
-SUPABASE_SECRET_KEY=
-```
-
-Vercel bootstrap 需要，通常由 Vercel Supabase Marketplace 自动注入：
-
-```env
-ADMIN_EMAIL=
-POSTGRES_URL_NON_POOLING=
-```
-
-如果启用计划发布：
-
-```env
-CRON_SECRET=
-```
-
-如果使用 S3/R2：
-
-```env
-STORAGE_PROVIDER=
-S3_ENDPOINT=
-S3_ACCESS_KEY_ID=
-S3_SECRET_ACCESS_KEY=
-S3_BUCKET=
-S3_PUBLIC_URL_BASE=
-S3_REGION=
-```
+按 [setup.md](setup.md) 核对环境变量与迁移账本。为 Preview 指定测试用 Supabase、存储和密钥。生产发布前核对 Git commit、目标 Supabase、备份和现有管理员，再按[旧站升级流程](setup.md#升级已有生产站)发布。
 
 ## 首发版本建议
 

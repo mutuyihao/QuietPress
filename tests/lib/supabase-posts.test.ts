@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SupabasePostRepository } from "@/lib/db/supabase/posts";
 
 function createSearchAdminSupabaseMock() {
@@ -192,10 +192,7 @@ describe("SupabasePostRepository.getBySlug", () => {
     const post = await repository.getBySlug("hello%EF%BC%8Cworld");
 
     expect(post?.slug).toBe(slug);
-    expect(getCapturedSlugEqValues()).toEqual([
-      "hello%EF%BC%8Cworld",
-      slug,
-    ]);
+    expect(getCapturedSlugEqValues()).toEqual(["hello%EF%BC%8Cworld", slug]);
   });
 
   it("resolves old slugs through the slug redirect table", async () => {
@@ -205,5 +202,38 @@ describe("SupabasePostRepository.getBySlug", () => {
     const post = await repository.getBySlug("old-title");
 
     expect(post?.slug).toBe("new-title");
+  });
+});
+
+describe("manual post publication", () => {
+  it("sends editor changes and bulk publishing through the same atomic update", async () => {
+    const rpc = vi.fn().mockResolvedValue({ error: null });
+    const repository = new SupabasePostRepository({ rpc } as never);
+
+    await repository.update("archive", {
+      status: "published",
+      title: "Revised",
+      coverImageUrl: null,
+    });
+    await repository.updateStatus(["archive", "draft"], "published");
+
+    expect(rpc.mock.calls).toEqual([
+      [
+        "quietpress_update_post_status",
+        {
+          post_ids: ["archive"],
+          next_status: "published",
+          post_fields: { title: "Revised", cover_image_url: null },
+        },
+      ],
+      [
+        "quietpress_update_post_status",
+        {
+          post_ids: ["archive", "draft"],
+          next_status: "published",
+          post_fields: {},
+        },
+      ],
+    ]);
   });
 });

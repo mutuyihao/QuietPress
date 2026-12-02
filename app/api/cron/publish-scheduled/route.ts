@@ -15,7 +15,7 @@ function sha256(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
-export function isValidCronAuthorization(
+function isValidCronAuthorization(
   authHeader: string | null,
   cronSecret: string,
 ): boolean {
@@ -37,14 +37,15 @@ export const GET = withApiRoute(
     try {
       const supabase = createServiceClient();
 
-      const { data: scheduledPosts, error: fetchError } = await supabase
+      const { data: scheduledPosts, error: updateError } = await supabase
         .from("posts")
-        .select("id, title, slug, published_at")
+        .update({ status: "published" })
         .eq("status", "scheduled")
-        .lte("published_at", new Date().toISOString());
+        .lte("published_at", new Date().toISOString())
+        .select("id, title, slug");
 
-      if (fetchError) {
-        return apiInternalError("SCHEDULED_FETCH_FAILED", fetchError);
+      if (updateError) {
+        return apiInternalError("SCHEDULED_PUBLISH_FAILED", updateError);
       }
 
       if (!scheduledPosts || scheduledPosts.length === 0) {
@@ -52,18 +53,6 @@ export const GET = withApiRoute(
           published: 0,
           message: "No scheduled posts to publish",
         });
-      }
-
-      const { error: updateError } = await supabase
-        .from("posts")
-        .update({ status: "published" })
-        .in(
-          "id",
-          scheduledPosts.map((p) => p.id),
-        );
-
-      if (updateError) {
-        return apiInternalError("SCHEDULED_PUBLISH_FAILED", updateError);
       }
 
       revalidatePostContent(...scheduledPosts.map((post) => post.slug));

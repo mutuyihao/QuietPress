@@ -257,13 +257,7 @@ export async function setBlogPostStatus(
   const existing = await repos.posts.getById(id);
   if (!existing) throw new Error("Post not found");
 
-  await repos.posts.update(id, {
-    status,
-    publishedAt:
-      status === "published"
-        ? existing.published_at || new Date().toISOString()
-        : existing.published_at,
-  });
+  await repos.posts.updateStatus([id], status);
 
   revalidatePostContent(existing.slug);
   return getBlogPost(context, { id });

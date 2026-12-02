@@ -5,8 +5,10 @@
   "packageManager": "pnpm@10.28.2",
   "scripts": {
     "dev": "next dev",
+    "dev:setup": "node scripts/dev-setup.mjs",
+    "db:apply": "node scripts/bootstrap-vercel.mjs --apply",
     "bootstrap:vercel": "node scripts/bootstrap-vercel.mjs",
-    "build": "pnpm bootstrap:vercel && next build",
+    "build": "next build",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

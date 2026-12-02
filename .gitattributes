@@ -1,0 +1,2 @@
+# Keep release ledger checksums stable across local checkouts and Vercel.
+/supabase/migrations/*.sql text eol=lf

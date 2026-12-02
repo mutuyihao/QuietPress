@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Stage 1: Dependencies
 FROM node:22-alpine AS deps
 RUN apk add --no-cache libc6-compat
@@ -15,7 +16,10 @@ COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
 
-RUN corepack enable pnpm && pnpm build
+# Next embeds public configuration and reads public content during prerendering.
+# BuildKit supplies the environment for this RUN without copying it to image layers.
+RUN --mount=type=secret,id=quietpress_env,required=true \
+    node --env-file=/run/secrets/quietpress_env --run build
 
 # Stage 3: Runner
 FROM node:22-alpine AS runner

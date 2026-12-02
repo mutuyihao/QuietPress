@@ -4,9 +4,10 @@ This repository is currently prepared for a first GitHub release. Keep changes s
 
 ## Local Workflow
 
-```powershell
-pnpm install
-pnpm lint
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:setup
+pnpm test:release
 pnpm build
 ```
 

@@ -11,6 +11,7 @@ import {
   formatDate,
   removeDuplicateLeadingTitleHeading,
 } from "@/lib/blog-utils";
+import { getDefaultSiteUrl } from "@/lib/env";
 import { DEFAULT_SITE_NAME } from "@/lib/site-defaults";
 import { CodeBlockEnhancer } from "@/components/code-block-enhancer";
 import { ViewCounter } from "@/components/view-counter";
@@ -99,10 +100,7 @@ export default async function PostPage({ params }: PostPageProps) {
     post.title,
   );
   const renderedContent = await renderMarkdown(contentMarkdown);
-  const siteUrl =
-    settings?.base_url ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    "http://localhost:3000";
+  const siteUrl = settings?.base_url || getDefaultSiteUrl();
 
   const tagIds = post.tags.map((t) => t.id);
   const relatedPosts = await getRelatedPosts(post.id, tagIds, 3);

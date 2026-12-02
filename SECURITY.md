@@ -31,7 +31,7 @@ Include:
 - MCP media URL imports apply SSRF protections and reject non-HTTP(S), localhost/private-network, non-image, oversized, or timed-out downloads.
 - Scheduled publishing requires `CRON_SECRET`.
 - Security headers are configured in `next.config.mjs`.
-- Production startup validates required server-side environment variables, including Supabase service credentials, `IP_HASH_SECRET`, storage provider settings, and `CRON_SECRET`.
+- Production startup validates required server-side environment variables, including Supabase service credentials, `IP_HASH_SECRET`, and storage provider settings. The scheduled-publishing route requires its own secret and rejects requests when it is unset.
 - Admin and auth pages receive a per-request CSP nonce from `proxy.ts`; public pages retain static security headers from `next.config.mjs`.
 - Public/admin API routes use a shared response wrapper with `x-request-id`, fixed 5xx client messages, and structured server logs.
 

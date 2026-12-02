@@ -100,9 +100,7 @@ function getHeadingText(html: string): string {
 
 function normalizeTextForComparison(text: string): string {
   return decodeHtmlEntities(
-    text
-      .replace(/\\([\\`*{}\[\]()#+\-.!_>])/g, "$1")
-      .replace(/<[^>]*>/g, ""),
+    text.replace(/\\([\\`*{}\[\]()#+\-.!_>])/g, "$1").replace(/<[^>]*>/g, ""),
   )
     .normalize("NFKC")
     .replace(/\s+/g, " ")

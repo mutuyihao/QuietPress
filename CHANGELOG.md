@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added repeatable local Supabase setup and CI checks for administration and public posts.
+- Scoped automatic schema updates to Vercel Production, preserved historical migration checksums and replaced the shared first-login password.
+- Aligned manual publication timestamps across the editor, bulk actions and MCP.
+- Added opt-in stable-release upgrade pull requests for independent installations.
+
 ## 0.1.0 - Initial GitHub Release
 
 ### Added

@@ -36,7 +36,6 @@ export interface UpdatePostInput {
   canonicalUrl?: string | null;
   noindex?: boolean;
   readingTimeMinutes?: number;
-  publishedAt?: string | null;
 }
 
 export interface PaginatedResult<T> {

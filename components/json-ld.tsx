@@ -1,13 +1,10 @@
+import { getDefaultSiteUrl, normalizeSiteUrl } from "@/lib/env";
 import type { PostWithTags, SiteSettings } from "@/lib/types";
 import { safeJsonLd } from "@/lib/json-ld";
 import { postUrl } from "@/lib/route-segments";
 
 function baseUrl(settings: SiteSettings | null): string {
-  const url =
-    settings?.base_url ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    "http://localhost:3000";
-  return url.replace(/\/+$/, "");
+  return normalizeSiteUrl(settings?.base_url || getDefaultSiteUrl());
 }
 
 export function OrganizationLD({

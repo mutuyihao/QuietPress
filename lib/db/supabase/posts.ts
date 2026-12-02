@@ -40,13 +40,11 @@ type PostUpdatePayload = Partial<{
   excerpt: string | null;
   content_markdown: string;
   cover_image_url: string | null;
-  status: PostStatus;
   seo_title: string | null;
   seo_description: string | null;
   canonical_url: string | null;
   noindex: boolean;
   reading_time_minutes: number;
-  published_at: string | null;
 }>;
 
 function getPostSlugVariants(slug: string): string[] {
@@ -454,10 +452,7 @@ export class SupabasePostRepository implements PostRepository {
     status: PostStatus | "all" = "all",
     limit = 20,
   ): Promise<PostWithTags[]> {
-    const normalized = query
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 200);
+    const normalized = query.replace(/\s+/g, " ").trim().slice(0, 200);
     const safeLimit = Math.min(Math.max(limit, 1), 100);
 
     let request = this.supabase
@@ -533,7 +528,6 @@ export class SupabasePostRepository implements PostRepository {
       payload.content_markdown = input.contentMarkdown;
     if (input.coverImageUrl !== undefined)
       payload.cover_image_url = input.coverImageUrl;
-    if (input.status !== undefined) payload.status = input.status;
     if (input.seoTitle !== undefined) payload.seo_title = input.seoTitle;
     if (input.seoDescription !== undefined)
       payload.seo_description = input.seoDescription;
@@ -542,8 +536,10 @@ export class SupabasePostRepository implements PostRepository {
     if (input.noindex !== undefined) payload.noindex = input.noindex;
     if (input.readingTimeMinutes !== undefined)
       payload.reading_time_minutes = input.readingTimeMinutes;
-    if (input.publishedAt !== undefined)
-      payload.published_at = input.publishedAt;
+    if (input.status !== undefined) {
+      await this.updateStatus([id], input.status, payload);
+      return;
+    }
 
     if (Object.keys(payload).length > 0) {
       const { error } = await this.supabase
@@ -583,16 +579,17 @@ export class SupabasePostRepository implements PostRepository {
     return { slug: post?.slug ?? null };
   }
 
-  async updateStatus(ids: string[], status: PostStatus): Promise<void> {
-    const updateData: PostUpdatePayload = { status };
-    if (status === "published") {
-      updateData.published_at = new Date().toISOString();
-    }
-
-    const { error } = await this.supabase
-      .from("posts")
-      .update(updateData)
-      .in("id", ids);
+  async updateStatus(
+    ids: string[],
+    status: PostStatus,
+    fields: PostUpdatePayload = {},
+  ): Promise<void> {
+    if (ids.length === 0) return;
+    const { error } = await this.supabase.rpc("quietpress_update_post_status", {
+      post_ids: ids,
+      next_status: status,
+      post_fields: fields,
+    });
 
     if (error) throw new Error(error.message);
   }

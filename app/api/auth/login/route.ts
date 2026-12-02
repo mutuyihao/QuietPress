@@ -104,12 +104,11 @@ export const POST = withApiRoute(
       );
     }
 
-    const { data: existingAdminProfile, error: adminLookupError } =
-      await supabase
-        .from("admin_profiles")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
+    const { data: adminProfile, error: adminLookupError } = await supabase
+      .from("admin_profiles")
+      .select("user_id")
+      .eq("user_id", user.id)
+      .maybeSingle();
 
     if (adminLookupError) {
       await supabase.auth.signOut();
@@ -119,52 +118,6 @@ export const POST = withApiRoute(
         adminLookupError,
         requestId,
       );
-    }
-
-    let adminProfile = existingAdminProfile;
-
-    if (!adminProfile) {
-      const { data: claimedAdmin, error: claimError } = await supabase.rpc(
-        "claim_first_admin",
-        { admin_email: user.email || email },
-      );
-
-      if (claimError) {
-        await supabase.auth.signOut();
-        return loginInternalError(
-          request,
-          "ADMIN_CLAIM_FAILED",
-          claimError,
-          requestId,
-        );
-      }
-
-      if (!claimedAdmin) {
-        await supabase.auth.signOut();
-        return loginRedirect(
-          request,
-          "您没有管理员权限。如果这是 Vercel 一键部署，请检查 bootstrap 日志；如果是手动部署，请确认 admin_profiles 为空且初始 migration 已执行。",
-        );
-      }
-
-      const { data: refreshedAdminProfile, error: refreshError } =
-        await supabase
-          .from("admin_profiles")
-          .select("user_id")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-      if (refreshError) {
-        await supabase.auth.signOut();
-        return loginInternalError(
-          request,
-          "ADMIN_REFRESH_FAILED",
-          refreshError,
-          requestId,
-        );
-      }
-
-      adminProfile = refreshedAdminProfile;
     }
 
     if (!adminProfile) {

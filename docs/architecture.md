@@ -59,7 +59,7 @@ docs/                 项目文档
 - `POST /api/newsletter`: 邮件订阅接口，当前前台入口隐藏；仅保留邮箱记录能力，不发送邮件。
 - `POST /api/view-event`: 浏览事件记录。
 - `GET /api/cron/publish-scheduled`: 计划发布，需要 `CRON_SECRET`。
-- `POST /api/auth/login`: 登录和首次管理员认领。
+- `POST /api/auth/login`: 登录和管理员身份检查。
 - `POST /api/auth/signout`: 退出登录。
 - `GET/PATCH/DELETE /api/admin/comments`: 评论审核管理。
 - `GET /api/admin/analytics`: 后台统计。
@@ -91,7 +91,7 @@ docs/                 项目文档
 - `comments`: 评论。
 - `newsletter_subscribers`: 邮件订阅者预留表。
 - `media_objects`: 媒体库对象记录。
-- `quietpress_migrations`: Vercel bootstrap 已执行 migration 记录。
+- `quietpress_migrations`: 本地与云端共用的迁移文件名与校验和记录。
 - `mcp_oauth_clients`: MCP OAuth client，包括手工登记和 DCR 自注册 client。
 - `mcp_oauth_authorization_codes`: PKCE 授权码，只保存 hash。
 - `mcp_oauth_tokens`: access/refresh token hash、resource、scope、过期和撤销状态。
@@ -99,7 +99,7 @@ docs/                 项目文档
 
 核心 RPC：
 
-- `claim_first_admin`: 首次管理员认领。
+- 首个管理员由持有部署凭据的安装者创建。
 - `search_posts`: 参数化搜索。
 - `increment_post_views`: 浏览数递增。
 - `get_daily_views`, `get_top_posts_daily`: 后台统计。
@@ -175,30 +175,11 @@ MCP tool 不直接绕过权限层：每次调用都要求有效 Bearer token、�
 
 ## 部署
 
-Vercel 一键部署：
+开发工作区使用 `pnpm dev:setup` 创建本地 Supabase、管理员和开发数据。普通 `pnpm build` 进行预渲染，可读取当前环境数据。Vercel 的 `vercel.json` 先调用发布脚本；只有 Production 自动执行迁移，Preview 单独连接预先初始化的测试库。
 
-- 使用 README 的 Deploy Button。
-- Deploy Button 会复制 canonical 仓库到部署者自己的 Git 账号；该副本不是 upstream 跟踪仓库。
-- 通过 Vercel Marketplace 创建或连接 Supabase。
-- 在 `next build` 前运行 `pnpm bootstrap:vercel`。
-- 按文件名顺序自动执行 `supabase/migrations/*.sql`，并通过 `public.quietpress_migrations` 跳过已执行且 checksum 一致的 migration。
-- 使用 `ADMIN_EMAIL` 创建第一个管理员。
-- 初始临时密码为 `QuietPress@2026!`，必须在 `/admin/account` 修改。
+发布脚本使用事务、数据库锁和历史校验和升级 schema。目标库已有管理员时直接沿用，空站使用安装者提供的邮箱与密码创建管理员。单独运行 `--apply` 可以显式准备指定环境，历史手工安装的库可在核实已执行文件后登记基线。
 
-可持续更新部署：
-
-- 一键部署产生的仓库不会自动跟随 canonical 仓库更新。
-- 后续更新需要部署者手动合并新版代码，或重新部署新版模板并迁移内容。
-
-GitHub Actions：
-
-- 安装 pnpm 10.28.2。
-- `pnpm install --frozen-lockfile`。
-- `pnpm format:check`。
-- `pnpm lint`。
-- `pnpm typecheck`。
-- `pnpm test:run`。
-- `pnpm build`。
+Deploy Button 创建独立的下游仓库。作者生产站跟随 Git 生产分支，下游可选择按稳定 Release 接收升级 PR。CI 运行代码检查、两次本地初始化、发布 SQL 回归、生产构建，并检查访问文章及后台登录。[部署与升级操作](setup.md)
 
 Docker：
 

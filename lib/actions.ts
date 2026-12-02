@@ -191,11 +191,6 @@ export async function updatePost(postId: string, formData: FormData) {
     const slugChanged = slug !== existingPost.slug;
     const reading_time_minutes = calculateReadingTime(content_markdown);
 
-    let published_at = existingPost?.published_at ?? null;
-    if (status === "published" && existingPost?.status !== "published") {
-      published_at = new Date().toISOString();
-    }
-
     if (slugChanged) {
       await repos.posts.addSlugRedirect(postId, existingPost.slug);
     }
@@ -212,7 +207,6 @@ export async function updatePost(postId: string, formData: FormData) {
       canonicalUrl: canonical_url || null,
       noindex,
       readingTimeMinutes: reading_time_minutes,
-      publishedAt: published_at,
     });
 
     await repos.posts.setTags(postId, tagIds ?? []);

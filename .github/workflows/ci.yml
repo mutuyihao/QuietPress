@@ -12,12 +12,7 @@ permissions:
 jobs:
   lint-and-build:
     runs-on: ubuntu-latest
-
-    env:
-      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-key
-      NEXT_PUBLIC_SITE_URL: http://localhost:3000
-      SKIP_SUPABASE_BOOTSTRAP: "1"
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -35,4 +30,17 @@ jobs:
 
       - run: pnpm test:release
 
+      - name: Initialize an isolated Supabase and repeat setup
+        run: |
+          pnpm dev:setup
+          pnpm dev:setup
+
+      - name: Verify post publication in Postgres
+        run: |
+          db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -f tests/sql/post-publication.sql
+
       - run: pnpm build
+
+      - name: Exercise the production server with the local database
+        run: node --env-file=.env.local scripts/smoke-local.mjs

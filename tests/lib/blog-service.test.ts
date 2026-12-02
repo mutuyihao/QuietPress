@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PostWithTags } from "@/lib/types";
 import { createRepositories } from "@/lib/db";
 import { revalidatePostContent } from "@/lib/blog/revalidation";
-import { updateBlogPost } from "@/lib/blog-service";
+import { setBlogPostStatus, updateBlogPost } from "@/lib/blog-service";
 
 vi.mock("@/lib/db", () => ({
   createRepositories: vi.fn(),
@@ -39,11 +39,11 @@ function createExistingPost(): PostWithTags {
   };
 }
 
-describe("updateBlogPost", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
+describe("updateBlogPost", () => {
   it("updates slug on title change and stores the old slug as a redirect", async () => {
     const existingPost = createExistingPost();
     const posts = {
@@ -77,5 +77,29 @@ describe("updateBlogPost", () => {
       "new-title",
       "stable-slug",
     );
+  });
+});
+
+describe("setBlogPostStatus", () => {
+  it("uses the same manual publication operation for archived MCP posts", async () => {
+    const existing = {
+      ...createExistingPost(),
+      status: "archived",
+      published_at: "2020-01-01T00:00:00Z",
+    };
+    const posts = {
+      getById: vi.fn().mockResolvedValue(existing),
+      updateStatus: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(createRepositories).mockReturnValue({ posts } as never);
+
+    await setBlogPostStatus(
+      { supabase: {} as never, userId: "user-id" },
+      existing.id,
+      "published",
+    );
+
+    expect(posts.updateStatus).toHaveBeenCalledWith([existing.id], "published");
+    expect(revalidatePostContent).toHaveBeenCalledWith(existing.slug);
   });
 });

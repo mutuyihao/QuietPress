@@ -45,8 +45,13 @@ export function getIpHashSecret(): string {
 }
 
 export function getDefaultSiteUrl(): string {
+  const vercelDomain =
+    (process.env.VERCEL_ENV === "production" &&
+      process.env.VERCEL_PROJECT_PRODUCTION_URL) ||
+    process.env.VERCEL_URL;
   return normalizeSiteUrl(
-    process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000",
+    process.env.NEXT_PUBLIC_SITE_URL ||
+      (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000"),
   );
 }
 
