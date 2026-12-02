@@ -99,11 +99,15 @@ try {
       await setTimeout(1000);
     }
   }
+  assert(health, "Local health check timed out during startup.");
+  const { data: healthData } = await health.json();
+  const failedChecks = Object.entries(healthData?.checks ?? {})
+    .filter(([, check]) => check.status !== "ok")
+    .map(([name, check]) => `${name}=${check.status}`);
   assert(
-    health?.ok,
-    `Local health check failed (${health?.status ?? "startup timeout"})`,
+    health.ok && healthData?.status === "healthy",
+    `Local health check failed (HTTP ${health.status}): ${failedChecks.join(", ")}`,
   );
-  assert.equal((await health.json()).data.status, "healthy");
 
   const post = await fetch(`${origin}/posts/welcome-to-quietpress`);
   assert.equal(post.status, 200);
