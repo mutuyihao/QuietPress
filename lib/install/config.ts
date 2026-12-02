@@ -36,6 +36,20 @@ export const installationSchema = z.discriminatedUnion("provider", [
 export type InstallationConfig = z.infer<typeof installationSchema>;
 export type D1Config = Extract<InstallationConfig, { provider: "d1" }>;
 
+type ReadOnlyPreview = Omit<
+  Extract<InstallationConfig, { provider: "supabase" }>,
+  "serviceKey"
+> & {
+  access: "read-only";
+  serviceKey?: never;
+};
+type RuntimeConfig = InstallationConfig | ReadOnlyPreview;
+export function isReadOnlyPreview(
+  config: RuntimeConfig | null,
+): config is ReadOnlyPreview {
+  return !!config && "access" in config && config.access === "read-only";
+}
+
 export function installationDirectory() {
   const custom = process.env.QUIETPRESS_DATA_DIR;
   return custom
@@ -63,7 +77,7 @@ function parseConfig(json: string) {
 }
 
 // Leave an incomplete existing deployment closed rather than offering to reinstall it.
-export function getInstallationConfig(): InstallationConfig | null {
+export function getInstallationConfig(): RuntimeConfig | null {
   const env = process.env;
   if (env.QUIETPRESS_INSTALLATION)
     return parseConfig(env.QUIETPRESS_INSTALLATION);
@@ -73,6 +87,24 @@ export function getInstallationConfig(): InstallationConfig | null {
     env["NEXT_PUBLIC_SUPABASE_ANON_KEY"];
   const serviceKey = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
   if (url || anonKey || serviceKey) {
+    // A Vercel Preview can deliberately use only the public Supabase credentials.
+    if (
+      env.VERCEL === "1" &&
+      env.VERCEL_ENV === "preview" &&
+      url &&
+      anonKey &&
+      !serviceKey &&
+      env.IP_HASH_SECRET
+    ) {
+      return {
+        provider: "supabase",
+        access: "read-only",
+        url,
+        anonKey,
+        ipHashSecret: env.IP_HASH_SECRET,
+        siteUrl: env["NEXT_PUBLIC_SITE_URL"],
+      };
+    }
     if (!url || !anonKey || !serviceKey)
       throw new Error(
         "已有 Supabase 配置不完整，请检查项目地址、公开 key 与服务端 key。",

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import {
   getInstallationConfig,
+  isReadOnlyPreview,
   installationDirectory,
   usesPlatformSecrets,
 } from "@/lib/install/config";
@@ -16,6 +17,7 @@ async function migrate() {
   if (existsSync(".env.local")) process.loadEnvFile(".env.local");
   if (existsSync(".env")) process.loadEnvFile(".env");
   const config = getInstallationConfig();
+  if (isReadOnlyPreview(config)) throw new Error("只读 Preview 无法执行迁移。");
   const target =
     process.argv[2] ||
     config?.provider ||
@@ -72,7 +74,7 @@ migrate().catch((error) => {
   // Database connection failures can contain the DSN. Only repeat our actionable input errors.
   const detail =
     error instanceof Error &&
-    /^(用法|请设置|请先通过|目标数据库|SQLite 需要|Supabase 迁移需要)/.test(
+    /^(用法|请设置|请先通过|目标数据库|只读 Preview|SQLite 需要|Supabase 迁移需要)/.test(
       error.message,
     )
       ? error.message

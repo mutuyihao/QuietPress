@@ -1,9 +1,10 @@
-import { getInstallationConfig } from "@/lib/install/config";
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import { apiOk, withApiRoute } from "@/lib/api-response";
 import {
   getStorageProviderEnvironmentStatus,
   normalizeStorageProvider,
 } from "@/lib/storage";
+import { createPublicDataClient } from "@/lib/db/public";
 import { createServiceDataClient } from "@/lib/db/service";
 import packageJson from "@/package.json";
 
@@ -23,16 +24,19 @@ export const GET = withApiRoute("health.GET", async (request: Request) => {
       { status: "setup_required", checks: {}, version: packageJson.version },
       { headers: { "Cache-Control": "no-store" } },
     );
+  const readOnly = isReadOnlyPreview(config);
   let selected: unknown;
   const dbStart = Date.now();
   try {
-    const supabase = createServiceDataClient();
+    const supabase = readOnly
+      ? createPublicDataClient()
+      : createServiceDataClient();
     const { data, error } = await supabase
       .from("site_settings")
-      .select("storage_provider")
+      .select(readOnly ? "id" : "storage_provider")
       .eq("id", "main")
       .single();
-    selected = data?.storage_provider;
+    if (data && "storage_provider" in data) selected = data.storage_provider;
     checks.db = {
       status: error ? "error" : "ok",
       latency_ms: Date.now() - dbStart,
@@ -41,6 +45,21 @@ export const GET = withApiRoute("health.GET", async (request: Request) => {
     checks.db = { status: "error", latency_ms: Date.now() - dbStart };
   }
 
+  if (readOnly) {
+    const healthy = checks.db.status === "ok";
+    return apiOk(
+      {
+        status: healthy ? "healthy" : "degraded",
+        database: config.provider,
+        access: config.access,
+        checks,
+        commit: process.env.VERCEL_GIT_COMMIT_SHA || null,
+        version: packageJson.version,
+        timestamp: new Date().toISOString(),
+      },
+      { status: healthy ? 200 : 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const storageProvider = normalizeStorageProvider(
     selected ||
       process.env.STORAGE_PROVIDER ||

@@ -1,3 +1,4 @@
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import type { NextRequest } from "next/server";
 import { createServiceDataClient } from "@/lib/db/service";
 import { getClientFingerprint } from "@/lib/privacy";
@@ -110,7 +111,10 @@ export async function checkRateLimitIdentifier(
   const maxRequests = options.maxRequests ?? DEFAULT_MAX_REQUESTS;
   const now = Date.now();
 
-  if (now < durableUnavailableUntil) {
+  if (
+    now < durableUnavailableUntil ||
+    isReadOnlyPreview(getInstallationConfig())
+  ) {
     return checkRateLimit(identifier, { scope, windowMs, maxRequests });
   }
 

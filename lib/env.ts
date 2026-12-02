@@ -28,7 +28,8 @@ export function getSupabaseAnonKey(): string {
 
 export function getSupabaseServiceRoleKey(): string {
   const config = getInstallationConfig();
-  if (config?.provider === "supabase") return config.serviceKey;
+  if (config?.provider === "supabase" && config.serviceKey)
+    return config.serviceKey;
   const value =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   if (!value) {

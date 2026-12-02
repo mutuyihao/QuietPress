@@ -1,5 +1,5 @@
 import { updateSession } from "@/lib/supabase/proxy";
-import { getInstallationConfig } from "@/lib/install/config";
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import { NextResponse, type NextRequest } from "next/server";
 
 const isDev = process.env.NODE_ENV !== "production";
@@ -71,6 +71,21 @@ export function isProtectedPageRoute(pathname: string): boolean {
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const installation = getInstallationConfig();
+  if (isReadOnlyPreview(installation)) {
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    const publicApis = ["/api/health", "/api/search", "/api/comments"];
+    const privateRoute =
+      /^\/(?:admin|auth|oauth|install|\.well-known)(?:\/|$)/.test(path) ||
+      (path.startsWith("/api/") && !publicApis.includes(path));
+    if (isRead && !privateRoute) return NextResponse.next();
+    return NextResponse.json(
+      {
+        ok: false,
+        error: { code: "READ_ONLY_PREVIEW", message: "此预览仅提供公开内容。" },
+      },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   if (!installation) {
     if (
       path === "/install" ||

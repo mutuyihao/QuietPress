@@ -13,6 +13,7 @@ import {
   removeDuplicateLeadingTitleHeading,
 } from "@/lib/blog-utils";
 import { getDefaultSiteUrl } from "@/lib/env";
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import { DEFAULT_SITE_NAME } from "@/lib/site-defaults";
 import { CodeBlockEnhancer } from "@/components/code-block-enhancer";
 import { ViewCounter } from "@/components/view-counter";
@@ -96,6 +97,7 @@ export default async function PostPage({ params }: PostPageProps) {
 
   const settings = await getSiteSettings();
   const commentsEnabled = settings?.comments_enabled ?? true;
+  const readOnly = isReadOnlyPreview(getInstallationConfig());
   const contentMarkdown = removeDuplicateLeadingTitleHeading(
     post.content_markdown,
     post.title,
@@ -119,7 +121,7 @@ export default async function PostPage({ params }: PostPageProps) {
         ]}
       />
       <CodeBlockEnhancer />
-      <ViewCounter postId={post.id} />
+      {!readOnly && <ViewCounter postId={post.id} />}
       <TOC headings={renderedContent.headings} />
       <header className="mb-12 sm:mb-16">
         <div className="flex items-center gap-2 text-[13px] tracking-wide text-muted-foreground tabular-nums">
@@ -178,7 +180,9 @@ export default async function PostPage({ params }: PostPageProps) {
       />
 
       <RelatedPosts posts={relatedPosts} />
-      {commentsEnabled && <CommentSection postId={post.id} />}
+      {commentsEnabled && (
+        <CommentSection postId={post.id} readOnly={readOnly} />
+      )}
 
       <footer className="mt-16 sm:mt-20 pt-10 border-t border-border/40">
         <Link

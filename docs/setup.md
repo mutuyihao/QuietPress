@@ -64,7 +64,9 @@ pnpm dev
 | Vercel Preview    | 专用测试项目或 Supabase 测试分支 | PR 触发预览构建        |
 | Vercel Production | 原站的生产 Supabase 和存储       | 生产分支新提交触发发布 |
 
-给 Preview 单独配置 Supabase URL、公开 key、服务端 key、存储及 `IP_HASH_SECRET`，并检查集成变量的环境范围。Preview 构建跳过迁移，预览后台执行的发布、上传等操作仍会写到它配置的目标。新测试库需要先初始化，每当 PR 引入新迁移，也需要在这个测试库先执行一次。可以把**测试库**的目标连接和初始化凭据写入 Git 忽略的 `.env.preview.local`，然后运行：
+Vercel Preview 仅配置 Supabase URL、公开 key 和 `IP_HASH_SECRET` 时会展示只读博客，可以阅读文章、搜索和查看已审核评论。写入、后台登录、安装和定时任务在此模式下关闭。
+
+要测试完整后台，请给 Preview 单独配置测试库的 Supabase URL、公开 key、服务端 key、存储及 `IP_HASH_SECRET`，并检查集成变量的环境范围。Preview 构建跳过迁移，预览后台执行的发布、上传等操作仍会写到它配置的目标。新测试库需要先初始化，每当 PR 引入新迁移，也需要在这个测试库先执行一次。可以把**测试库**的目标连接和初始化凭据写入 Git 忽略的 `.env.preview.local`，然后运行：
 
 ```sh
 node --env-file=.env.preview.local scripts/bootstrap-vercel.mjs --apply

@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { getInstallationConfig } from "@/lib/install/config";
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import {
   getApplicationExecutor,
   createSqlDataClient,
@@ -9,6 +9,7 @@ import { cookies } from "next/headers";
 
 export async function getAdminSession() {
   const config = getInstallationConfig();
+  if (isReadOnlyPreview(config)) return null;
   if (config && config.provider !== "supabase") {
     const db = getApplicationExecutor(config);
     const user = await readOwnerSession(

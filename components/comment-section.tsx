@@ -20,9 +20,10 @@ interface Comment {
 
 interface CommentSectionProps {
   postId: string;
+  readOnly: boolean;
 }
 
-export function CommentSection({ postId }: CommentSectionProps) {
+export function CommentSection({ postId, readOnly }: CommentSectionProps) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,14 +73,14 @@ export function CommentSection({ postId }: CommentSectionProps) {
             </span>
           )}
         </h2>
-        {!showForm && (
+        {!readOnly && !showForm && (
           <Button variant="outline" size="sm" onClick={() => setShowForm(true)}>
             写评论
           </Button>
         )}
       </div>
 
-      {showForm && (
+      {!readOnly && showForm && (
         <CommentForm
           postId={postId}
           onSubmitted={() => {
@@ -108,12 +109,17 @@ export function CommentSection({ postId }: CommentSectionProps) {
         </div>
       ) : comments.length === 0 ? (
         <p className="text-sm text-muted-foreground py-8 text-center">
-          暂无评论，来抢个沙发吧。
+          {readOnly ? "暂无评论。" : "暂无评论，来抢个沙发吧。"}
         </p>
       ) : (
         <div className="space-y-6">
           {comments.map((comment) => (
-            <CommentItem key={comment.id} comment={comment} postId={postId} />
+            <CommentItem
+              key={comment.id}
+              comment={comment}
+              postId={postId}
+              readOnly={readOnly}
+            />
           ))}
         </div>
       )}
@@ -124,10 +130,12 @@ export function CommentSection({ postId }: CommentSectionProps) {
 function CommentItem({
   comment,
   postId,
+  readOnly,
   depth = 0,
 }: {
   comment: Comment;
   postId: string;
+  readOnly: boolean;
   depth?: number;
 }) {
   const [showReply, setShowReply] = useState(false);
@@ -148,14 +156,16 @@ function CommentItem({
           {comment.content}
         </p>
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setShowReply(!showReply)}
-            className="text-[11px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1"
-          >
-            <Reply className="h-3 w-3" />
-            回复
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setShowReply(!showReply)}
+              className="text-[11px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1"
+            >
+              <Reply className="h-3 w-3" />
+              回复
+            </button>
+          )}
           {comment.children.length > 0 && (
             <button
               type="button"
@@ -173,7 +183,7 @@ function CommentItem({
         </div>
       </div>
 
-      {showReply && (
+      {!readOnly && showReply && (
         <div className="mt-3">
           <CommentForm
             postId={postId}
@@ -187,7 +197,12 @@ function CommentItem({
       {!collapsed &&
         comment.children.map((child) => (
           <div key={child.id} className="mt-3">
-            <CommentItem comment={child} postId={postId} depth={depth + 1} />
+            <CommentItem
+              comment={child}
+              postId={postId}
+              readOnly={readOnly}
+              depth={depth + 1}
+            />
           </div>
         ))}
     </div>
