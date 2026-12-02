@@ -20,6 +20,10 @@ enabled = true
 site_url = "http://localhost:3000"
 enable_signup = false
 
+# dev:setup provisions a confirmed administrator through the Auth admin API.
+[local_smtp]
+enabled = false
+
 [storage]
 enabled = true
 
