@@ -1,5 +1,11 @@
 import { getAdminSession } from "@/lib/admin-auth";
-import { importQuietPressPackage } from "@/lib/migration/import";
+import {
+  importQuietPressPackage,
+  MigrationImportUncertainError,
+  MigrationImportCleanupError,
+  MigrationImportRejectedError,
+  MigrationImportRequestReusedError,
+} from "@/lib/migration/import";
 import { migrationImportRequestSchema } from "@/lib/migration/types";
 import { parseJsonBody } from "@/lib/migration/utils";
 import {
@@ -61,6 +67,8 @@ export const POST = withApiRoute(
         session.supabase,
         parsed.data.package,
         parsed.data.options,
+        undefined,
+        { operationId: parsed.data.operationId, editorId: session.user.id },
       );
 
       revalidateAllContent();
@@ -75,6 +83,14 @@ export const POST = withApiRoute(
 
       return apiOk({ result });
     } catch (error) {
+      if (error instanceof MigrationImportUncertainError)
+        return apiError(error.code, error.message, 503);
+      if (error instanceof MigrationImportRequestReusedError)
+        return apiError(error.code, error.message, 409);
+      if (error instanceof MigrationImportRejectedError)
+        return apiError(error.code, error.message, 400);
+      if (error instanceof MigrationImportCleanupError)
+        return apiError(error.code, error.message, 500);
       return apiInternalError("MIGRATION_IMPORT_FAILED", error);
     }
   },

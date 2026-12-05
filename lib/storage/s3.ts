@@ -3,12 +3,26 @@ import type {
   StoredFile,
   UploadResult,
   UploadValidationOptions,
+  StoragePageOptions,
+  StorageFilePage,
 } from "./types";
+import { createHash } from "node:crypto";
+import {
+  decodeStorageCursor,
+  encodeStorageCursor,
+  InvalidMediaCursorError,
+  isSafeMediaPath,
+  matchesMedia,
+  mediaPageLimit,
+} from "./pagination";
+import { readLimitedStream, validateReadLimit } from "./read-limited";
+import { invalidateStorageUsage } from "./usage-cache";
 import {
   S3Client,
   ListObjectsV2Command,
   PutObjectCommand,
   DeleteObjectCommand,
+  GetObjectCommand,
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 
@@ -59,6 +73,7 @@ export function createS3Client(config: S3StorageConfig): S3Client {
 
 export class S3Storage implements StorageProvider {
   readonly name: string;
+  readonly usageCacheKey: string;
 
   private client: S3Client;
   private bucket: string;
@@ -66,6 +81,8 @@ export class S3Storage implements StorageProvider {
 
   constructor(config: S3StorageConfig, label = "s3") {
     this.name = label;
+    this.usageCacheKey =
+      "s3:" + createHash("sha256").update(JSON.stringify(config)).digest("hex");
     this.client = createS3Client(config);
     this.bucket = config.bucket;
     this.publicUrlBase = config.publicUrlBase.replace(/\/+$/, "");
@@ -102,6 +119,8 @@ export class S3Storage implements StorageProvider {
       }),
     );
 
+    invalidateStorageUsage(this);
+
     return {
       url: `${this.publicUrlBase}/${key}`,
       path: key,
@@ -115,10 +134,68 @@ export class S3Storage implements StorageProvider {
         Key: path,
       }),
     );
+    invalidateStorageUsage(this);
   }
 
   getPublicUrl(path: string): string {
     return `${this.publicUrlBase}/${path}`;
+  }
+
+  async readFile(path: string, maxBytes: number): Promise<Buffer> {
+    validateReadLimit(maxBytes);
+    if (!isSafeMediaPath(path)) throw new Error("无效的媒体路径。");
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: path }),
+      {
+        abortSignal: AbortSignal.timeout(30_000),
+      },
+    );
+    if (!response.Body) throw new Error("媒体文件没有可读取的内容。");
+    return readLimitedStream(
+      response.Body as AsyncIterable<Uint8Array>,
+      maxBytes,
+    );
+  }
+
+  async listFilesPage(options: StoragePageOptions): Promise<StorageFilePage> {
+    const limit = mediaPageLimit(options.limit);
+    const token = options.cursor
+      ? decodeStorageCursor(options.cursor, this.usageCacheKey)
+      : undefined;
+    if (
+      token !== undefined &&
+      (typeof token !== "string" || !token || token.length > 4096)
+    )
+      throw new InvalidMediaCursorError();
+    const response = await this.client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucket,
+        MaxKeys: limit,
+        ContinuationToken: token as string | undefined,
+      }),
+    );
+    const files: StoredFile[] = [];
+    for (const object of response.Contents || []) {
+      if (!object.Key || object.Key.endsWith("/")) continue;
+      const file = {
+        path: object.Key,
+        url: this.getPublicUrl(object.Key),
+        name: object.Key.split("/").pop() || object.Key,
+        size: object.Size ?? null,
+        contentType: inferContentType(object.Key),
+        lastModified: object.LastModified?.toISOString() ?? null,
+      };
+      if (matchesMedia(file, options)) files.push(file);
+    }
+    return {
+      files,
+      nextCursor: response.NextContinuationToken
+        ? encodeStorageCursor(
+            this.usageCacheKey,
+            response.NextContinuationToken,
+          )
+        : null,
+    };
   }
 
   async getUsage(): Promise<{

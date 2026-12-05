@@ -22,11 +22,11 @@ const importFields = [
 ] as const;
 
 /** Plan all writes in one D1 batch so conflict choices see preceding rows and roll back together. */
-export async function importD1Package(
-  db: D1Executor,
+export function planD1Import(
   args: Record<string, unknown>,
   editorId: string,
   dialect: SqlDialect = "sqlite",
+  receipt?: { operationId: string },
 ) {
   const payload = quietPressExportV1Schema.parse(args.payload);
   const choices = (args.choices ?? {}) as Record<string, unknown>;
@@ -50,8 +50,16 @@ export async function importD1Package(
   const counters: ((outcomes: Record<string, unknown>[][]) => void)[] = [];
   const add = (sql: string, params: unknown[]) =>
     statements.push({ sql, params }) - 1;
+  const countInReceipt = (assignments: string, params: unknown[] = []) => {
+    if (receipt)
+      add(
+        `UPDATE import_operations SET ${assignments} WHERE editor_id=? AND operation_id=?`,
+        [...params, editorId, receipt.operationId],
+      );
+  };
   if (dialect === "postgres") add("SELECT pg_advisory_xact_lock(17680201)", []);
   if (options.importSettings && payload.settings) {
+    countInReceipt("settings_imported=1");
     const entries = Object.entries(payload.settings).map(
       ([k, v]) =>
         [
@@ -70,6 +78,20 @@ export async function importD1Package(
     );
   }
   for (const tag of payload.tags) {
+    countInReceipt(
+      `tags_created=tags_created+CASE WHEN NOT EXISTS(SELECT 1 FROM tags WHERE slug=?) THEN 1 ELSE 0 END,
+      tags_updated=tags_updated+CASE WHEN ?=1 AND EXISTS(SELECT 1 FROM tags WHERE slug=? AND name<>?) THEN 1 ELSE 0 END,
+      tags_reused=tags_reused+CASE WHEN EXISTS(SELECT 1 FROM tags WHERE slug=? AND (?=0 OR name=?)) THEN 1 ELSE 0 END`,
+      [
+        tag.slug,
+        Number(options.tagActions[tag.slug] === "overwrite"),
+        tag.slug,
+        tag.name,
+        tag.slug,
+        Number(options.tagActions[tag.slug] === "overwrite"),
+        tag.name,
+      ],
+    );
     const updated =
       options.tagActions[tag.slug] === "overwrite"
         ? add(
@@ -89,6 +111,28 @@ export async function importD1Package(
   }
   for (const post of payload.posts) {
     const action = options.postActions[post.slug] ?? "skip";
+    const occupied =
+      "(EXISTS(SELECT 1 FROM posts WHERE slug=?) OR EXISTS(SELECT 1 FROM post_slug_redirects WHERE slug=?))";
+    countInReceipt(
+      `posts_created=posts_created+CASE WHEN NOT ${occupied} THEN 1 ELSE 0 END,
+      posts_overwritten=posts_overwritten+CASE WHEN ?='overwrite' AND EXISTS(SELECT 1 FROM posts WHERE slug=?) THEN 1 ELSE 0 END,
+      posts_duplicated=posts_duplicated+CASE WHEN ?='duplicate' AND ${occupied} THEN 1 ELSE 0 END,
+      posts_skipped=posts_skipped+CASE WHEN ?<>'duplicate' AND ${occupied} AND NOT (?='overwrite' AND EXISTS(SELECT 1 FROM posts WHERE slug=?)) THEN 1 ELSE 0 END`,
+      [
+        post.slug,
+        post.slug,
+        action,
+        post.slug,
+        action,
+        post.slug,
+        post.slug,
+        action,
+        post.slug,
+        post.slug,
+        action,
+        post.slug,
+      ],
+    );
     const id = randomUUID();
     const values = importFields.map((key) =>
       key === "noindex" ? Number(post.noindex) : post[key],
@@ -137,7 +181,23 @@ export async function importD1Package(
       else result.posts_duplicated++;
     });
   }
-  const outcomes = statements.length ? await db.batch(statements) : [];
-  for (const count of counters) count(outcomes);
-  return result;
+  return {
+    statements,
+    result: (outcomes: Record<string, unknown>[][]) => {
+      for (const count of counters) count(outcomes);
+      return result;
+    },
+  };
+}
+
+export async function importD1Package(
+  db: D1Executor,
+  args: Record<string, unknown>,
+  editorId: string,
+  dialect: SqlDialect = "sqlite",
+) {
+  const plan = planD1Import(args, editorId, dialect);
+  return plan.result(
+    plan.statements.length ? await db.batch(plan.statements) : [],
+  );
 }

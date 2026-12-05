@@ -1,5 +1,7 @@
 # 博客项目全面优化建议方案
 
+> 历史审计方案：其中多项已在后续版本完成，不能直接作为当前待修复清单。2026-12-05 的六项增量实现和回归见[实施记录](docs/optimization-implementation.md)，性能证据见[基准报告](docs/performance-baseline.md)。
+
 > 范围：仅针对应用代码（Next.js 16 App Router + React 19 + Supabase + Tailwind v4，部署于 Vercel）。**明确排除 `docs/` 目录**。
 > 方法：3 个并行探索代理通读源码 → 多代理工作流按维度核验/设计 → 关键结论由本人逐条直接对照源码确认。
 > 置信标记：**✅ 已直接核实**（本轮已读源码确认）；**◑ 审计推断**（附 `file:line` 证据，实施前建议抽查一遍）。

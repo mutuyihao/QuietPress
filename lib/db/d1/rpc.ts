@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { dialects, jsonTextValues, type SqlDialect } from "./dialect";
 import { importD1Package } from "./import";
+import { exportSqlBackup, restoreSqlBackup } from "./backup";
+import { readPostWriteReceipt, writePost } from "./post-write";
+import { importWithReceipt, readImportReceipt } from "./import-receipts";
 import type { D1Executor } from "./transport";
+import { decodeRow, project, type Row } from "./projection";
+import { POST_SUMMARY_COLUMNS, POST_SUMMARY_SELECT } from "../post-projections";
+import { publicTagCounts, relatedPosts, postsByTag } from "./public-reads";
 
 type Access = "public" | "admin" | "service";
 type Args = Record<string, unknown>;
@@ -205,6 +211,95 @@ async function rateLimit(db: D1Executor, args: Args) {
   ];
 }
 
+async function adminPostPage(db: D1Executor, args: Args, dialect: SqlDialect) {
+  const query = String(args.search_query ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  const status = String(args.filter_status ?? "all");
+  const statuses = ["draft", "scheduled", "published", "archived"] as const;
+  if (status !== "all" && !statuses.some((value) => value === status))
+    throw new Error("Invalid post status");
+  const page = boundedNumber(args.page_number, 1, 2_147_483_647);
+  const pageSize = boundedNumber(args.page_size, 50, 100);
+  const pattern = `%${query.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
+  const sql = dialects[dialect];
+  const postObject = `${sql.jsonObject}(${project(
+    "posts",
+    "p",
+    POST_SUMMARY_SELECT,
+    "admin",
+    sql,
+  )
+    .map(
+      (column) =>
+        `'${column.key}',${column.nested ? sql.jsonValue(column.sql) : column.sql}`,
+    )
+    .join(",")})`;
+  // The page and all status counts share one snapshot. EXISTS avoids duplicate
+  // articles when multiple tag names match, without fetching tag IDs into JS.
+  const [result] = await db.query(
+    `WITH matched AS (
+       SELECT ${POST_SUMMARY_COLUMNS.map((column) => `p.${column}`).join(",")} FROM posts p WHERE (? = '' OR p.title ${sql.caseInsensitiveLike} ? ESCAPE '\\'
+         OR coalesce(p.excerpt,'') ${sql.caseInsensitiveLike} ? ESCAPE '\\'
+         OR EXISTS(SELECT 1 FROM post_tags pt JOIN tags t ON t.id=pt.tag_id
+           WHERE pt.post_id=p.id AND t.name ${sql.caseInsensitiveLike} ? ESCAPE '\\'))
+     ), paged AS (
+       SELECT * FROM matched WHERE (? = 'all' OR status = ?)
+       ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?
+     ) SELECT
+       (SELECT ${sql.aggregateArray(`${sql.jsonObject}('status',status,'count',n)`)}
+        FROM (SELECT status,count(*) AS n FROM matched GROUP BY status) counts) AS counts,
+       (SELECT ${sql.aggregateArray(postObject)} FROM paged p) AS items`,
+    [
+      query,
+      pattern,
+      pattern,
+      pattern,
+      status,
+      status,
+      pageSize,
+      (page - 1) * pageSize,
+    ],
+  );
+  const counts = (
+    typeof result.counts === "string"
+      ? JSON.parse(result.counts)
+      : result.counts
+  ) as { status: string; count: number }[];
+  const rawItems = (
+    typeof result.items === "string" ? JSON.parse(result.items) : result.items
+  ) as Row[];
+  const statusCounts = {
+    all: 0,
+    draft: 0,
+    scheduled: 0,
+    published: 0,
+    archived: 0,
+  };
+  for (const key of statuses) {
+    statusCounts[key] = Number(
+      counts.find((row) => row.status === key)?.count ?? 0,
+    );
+    statusCounts.all += statusCounts[key];
+  }
+  const items = rawItems.map(decodeRow).sort((a, b) => {
+    const left = String(a.updated_at),
+      right = String(b.updated_at);
+    if (left !== right) return left < right ? 1 : -1;
+    return String(a.id) < String(b.id)
+      ? 1
+      : String(a.id) > String(b.id)
+        ? -1
+        : 0;
+  });
+  return {
+    items,
+    total: statusCounts[status as keyof typeof statusCounts],
+    statusCounts,
+  };
+}
+
 export async function executeD1Rpc(
   db: D1Executor,
   access: Access,
@@ -215,6 +310,12 @@ export async function executeD1Rpc(
 ): Promise<unknown> {
   const nowSql = dialects[dialect].utcNow;
   switch (name) {
+    case "quietpress_public_tag_counts":
+      return publicTagCounts(db, dialect);
+    case "quietpress_related_posts":
+      return relatedPosts(db, args, dialect);
+    case "quietpress_posts_by_tag":
+      return postsByTag(db, args, dialect);
     case "search_posts": {
       const query = String(args.search_query ?? "")
         .trim()
@@ -249,6 +350,43 @@ export async function executeD1Rpc(
   }
   if (access === "public") throw new Error("Unauthorized");
   switch (name) {
+    case "quietpress_admin_posts":
+      return adminPostPage(db, args, dialect);
+    case "quietpress_export_backup":
+      return exportSqlBackup(db, dialect);
+    case "quietpress_save_post_v2":
+      return writePost(
+        db,
+        args,
+        requireEditor(access, userId, args.editor_id),
+        dialect,
+      );
+    case "quietpress_post_write_receipt":
+      return readPostWriteReceipt(
+        db,
+        args,
+        requireEditor(access, userId, args.editor_id),
+      );
+    case "quietpress_import_v2":
+      return importWithReceipt(
+        db,
+        args,
+        requireEditor(access, userId, args.editor_id),
+        dialect,
+      );
+    case "quietpress_import_receipt":
+      return readImportReceipt(
+        db,
+        args,
+        requireEditor(access, userId, args.editor_id),
+      );
+    case "quietpress_restore_backup":
+      return restoreSqlBackup(
+        db,
+        args.payload,
+        requireEditor(access, userId, args.editor_id),
+        dialect,
+      );
     case "get_daily_views":
       return db.query(
         "SELECT substr(viewed_at, 1, 10) AS view_date, count(*) AS view_count FROM view_events WHERE substr(viewed_at, 1, 10) BETWEEN ? AND ? GROUP BY substr(viewed_at, 1, 10) ORDER BY view_date",
@@ -269,7 +407,7 @@ export async function executeD1Rpc(
           sql: 'SELECT count(*) AS "totalPosts", coalesce(sum(views_count),0) AS "totalViews", count(*) FILTER (WHERE status=\'draft\') AS "draftsCount", (SELECT count(*) FROM tags) AS "totalTags" FROM posts',
         },
         {
-          sql: "SELECT id,title,slug,views_count FROM posts ORDER BY views_count DESC, updated_at DESC, id LIMIT 3",
+          sql: "SELECT id,title,slug,views_count FROM posts ORDER BY views_count DESC, updated_at DESC, id DESC LIMIT 5",
         },
       ]);
       return { ...totals[0], topPosts };

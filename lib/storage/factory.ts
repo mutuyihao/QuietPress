@@ -4,9 +4,18 @@ import {
 } from "@/lib/install/config";
 import type { StorageProvider } from "./types";
 import { normalizeStorageProvider, type StorageProviderName } from "./config";
+import { createHash } from "node:crypto";
+import { observeStorageProvider } from "@/lib/observability";
 
 let cachedProvider: StorageProvider | null = null;
 let cachedProviderName: string | null = null;
+
+function supabaseUsageKey(config: unknown) {
+  return (
+    "supabase:" +
+    createHash("sha256").update(JSON.stringify(config)).digest("hex")
+  );
+}
 
 export async function getStorageProvider(
   providerOverride?: StorageProviderName,
@@ -20,7 +29,7 @@ export async function getStorageProvider(
     if (!config || config.provider === "supabase" || usesPlatformSecrets())
       throw new Error("此部署没有本机媒体存储。");
     const { LocalStorage } = await import("./local");
-    return new LocalStorage();
+    return observeStorageProvider(new LocalStorage());
   }
   if (provider === "supabase") {
     const { SupabaseStorage } = await import("./supabase");
@@ -29,11 +38,13 @@ export async function getStorageProvider(
     }
     const { createClient } = await import("@/lib/supabase/server");
     const supabase = await createClient();
-    return new SupabaseStorage(supabase);
+    return observeStorageProvider(
+      new SupabaseStorage(supabase, supabaseUsageKey(config)),
+    );
   }
 
   if (cachedProvider && cachedProviderName === provider) {
-    return cachedProvider;
+    return observeStorageProvider(cachedProvider);
   }
 
   switch (provider) {
@@ -72,7 +83,7 @@ export async function getStorageProvider(
       );
       cachedProvider = providerInstance;
       cachedProviderName = provider;
-      return providerInstance;
+      return observeStorageProvider(providerInstance);
     }
   }
 
@@ -90,7 +101,12 @@ export async function getMcpStorageProvider(
   const { createSupabaseServiceClient } =
     await import("@/lib/supabase/service-sdk");
   const { SupabaseStorage } = await import("./supabase");
-  return new SupabaseStorage(createSupabaseServiceClient());
+  return observeStorageProvider(
+    new SupabaseStorage(
+      createSupabaseServiceClient(),
+      supabaseUsageKey(getInstallationConfig()),
+    ),
+  );
 }
 
 export function resetStorageProvider(): void {

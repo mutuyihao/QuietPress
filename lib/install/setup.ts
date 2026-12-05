@@ -8,6 +8,7 @@ import { initializePostgresSchema } from "@/lib/db/postgres";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { initializeSupabase } from "@/scripts/bootstrap-core.mjs";
+import { isInstallUrl } from "./url-format";
 import {
   getInstallationConfig,
   installationDirectory,
@@ -17,10 +18,8 @@ import {
 import { initializeD1Schema } from "@/lib/db/d1/schema";
 import { provisionSqlOwner } from "@/lib/auth/owner";
 
-const httpUrl = z
-  .string()
-  .url()
-  .refine((s) => ["https:", "http:"].includes(new URL(s).protocol));
+const httpUrl = z.string().refine((s) => isInstallUrl(s, "http"));
+const postgresUrl = z.string().refine((s) => isInstallUrl(s, "postgres"));
 const fields = {
   setupKey: z.string().min(1).max(512),
   siteName: z.string().trim().min(1).max(100),
@@ -33,12 +32,7 @@ export const setupSchema = z.discriminatedUnion("provider", [
   z.object({
     ...fields,
     provider: z.literal("postgres"),
-    connectionString: z
-      .string()
-      .url()
-      .refine((s) =>
-        ["postgres:", "postgresql:"].includes(new URL(s).protocol),
-      ),
+    connectionString: postgresUrl,
   }),
   z.object({
     ...fields,
@@ -46,12 +40,7 @@ export const setupSchema = z.discriminatedUnion("provider", [
     url: httpUrl,
     anonKey: z.string().trim().min(1),
     serviceKey: z.string().trim().min(1),
-    databaseUrl: z
-      .string()
-      .url()
-      .refine((s) =>
-        ["postgres:", "postgresql:"].includes(new URL(s).protocol),
-      ),
+    databaseUrl: postgresUrl,
   }),
   z.object({
     ...fields,

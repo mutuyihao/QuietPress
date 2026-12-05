@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Added read-only migration status and deployment checks, explicit new-database initialization, and an existing-site Supabase upgrade path that preserves administrators.
+- Updated MCP authoring prompts and retry guidance for request IDs, content versions and import keys, with field-specific parameter errors and real OAuth/database regression coverage.
+
+- Corrected full-library administration search, status counts and global rankings, including unavailable statistics states.
+- Added independent content versions, durable save/import receipts, isolated local drafts and explicit conflict review across database backends.
+- Split summary and sitemap reads from full articles; moved tag pagination, counts and related-post ranking into database queries and streamed recommendations independently.
+- Expired individual article caches immediately and unified equivalent URL cache tags, including rename and visibility changes.
+- Added production request/operation timing, log smoke checks, parallel CI gates and historical-upgrade/cross-database restore contracts.
+
+- Added complete local draft recovery for existing articles and preserved edits typed while a save is in flight.
+- Hardened shared remote image downloads against private-address redirects, DNS rebinding and unbounded responses.
+- Propagated database read failures instead of caching empty content; paginated tags, comments and media, and cached on-demand media usage.
+- Added self-contained v2 content backups with original media, checksums, comments, revisions, redirects and atomic empty-site restoration.
+- Isolated test installation state and added browser workflows plus PostgreSQL/Supabase/D1 backup transaction regressions.
+
 - Added a first-run installer with local SQLite, standalone PostgreSQL, Supabase and Cloudflare D1, plus an explicit schema migration command for each backend.
 - Added persistent local media and file-backed configuration for self-hosted installations.
 - Made editor saves atomic across content, tags, redirects and revisions, corrected batch selection after filtering, and tightened comment submission and public field access.

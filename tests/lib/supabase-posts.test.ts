@@ -65,7 +65,7 @@ describe("SupabasePostRepository.searchAdmin", () => {
 });
 
 function createGetBySlugSupabaseMock(matchSlug: string) {
-  const capturedSlugEqValues: string[] = [];
+  const capturedSlugValues: string[] = [];
   const post = {
     id: "post-id",
     title: "Title",
@@ -90,19 +90,21 @@ function createGetBySlugSupabaseMock(matchSlug: string) {
     select() {
       return this;
     },
-    eq(column: string, value: string) {
-      if (column === "slug") capturedSlugEqValues.push(value);
+    eq() {
+      return this;
+    },
+    in(column: string, values: string[]) {
+      if (column === "slug") capturedSlugValues.push(...values);
       return this;
     },
     lte() {
       return this;
     },
-    maybeSingle() {
-      const currentSlug = capturedSlugEqValues.at(-1);
+    then(resolve: (value: unknown) => unknown) {
       return Promise.resolve({
-        data: currentSlug === matchSlug ? post : null,
+        data: capturedSlugValues.includes(matchSlug) ? [post] : [],
         error: null,
-      });
+      }).then(resolve);
     },
   };
 
@@ -112,8 +114,8 @@ function createGetBySlugSupabaseMock(matchSlug: string) {
         return query;
       },
     },
-    getCapturedSlugEqValues() {
-      return capturedSlugEqValues;
+    getCapturedSlugValues() {
+      return capturedSlugValues;
     },
   };
 }
@@ -140,35 +142,37 @@ function createRedirectSupabaseMock() {
   };
 
   function createQuery(table: string) {
-    const filters = new Map<string, string>();
+    const filters = new Map<string, string[]>();
 
     return {
       select() {
         return this;
       },
-      eq(column: string, value: string) {
-        filters.set(column, value);
+      eq() {
+        return this;
+      },
+      in(column: string, values: string[]) {
+        filters.set(column, values);
         return this;
       },
       lte() {
         return this;
       },
-      maybeSingle() {
+      then(resolve: (value: unknown) => unknown) {
         if (table === "post_slug_redirects") {
           return Promise.resolve({
-            data:
-              filters.get("slug") === "old-title"
-                ? { post_id: "post-id", slug: "old-title" }
-                : null,
+            data: filters.get("slug")?.includes("old-title")
+              ? [{ post_id: "post-id", slug: "old-title" }]
+              : [],
             error: null,
-          });
+          }).then(resolve);
         }
 
-        if (table === "posts" && filters.get("id") === "post-id") {
-          return Promise.resolve({ data: post, error: null });
+        if (table === "posts" && filters.get("id")?.includes("post-id")) {
+          return Promise.resolve({ data: [post], error: null }).then(resolve);
         }
 
-        return Promise.resolve({ data: null, error: null });
+        return Promise.resolve({ data: [], error: null }).then(resolve);
       },
     };
   }
@@ -183,16 +187,18 @@ function createRedirectSupabaseMock() {
 }
 
 describe("SupabasePostRepository.getBySlug", () => {
-  it("queries comma-containing slug variants with equality filters", async () => {
+  it("batches comma-containing slug variants as literal filter values", async () => {
     const slug = "hello\uFF0Cworld";
-    const { supabase, getCapturedSlugEqValues } =
+    const { supabase, getCapturedSlugValues } =
       createGetBySlugSupabaseMock(slug);
     const repository = new SupabasePostRepository(supabase as never);
 
     const post = await repository.getBySlug("hello%EF%BC%8Cworld");
 
     expect(post?.slug).toBe(slug);
-    expect(getCapturedSlugEqValues()).toEqual(["hello%EF%BC%8Cworld", slug]);
+    expect(getCapturedSlugValues()).toEqual(
+      expect.arrayContaining(["hello%EF%BC%8Cworld", slug]),
+    );
   });
 
   it("resolves old slugs through the slug redirect table", async () => {
@@ -207,7 +213,18 @@ describe("SupabasePostRepository.getBySlug", () => {
 
 describe("manual post publication", () => {
   it("sends editor changes and bulk publishing through the same atomic update", async () => {
-    const rpc = vi.fn().mockResolvedValue({ error: null });
+    const requestId = "11111111-1111-4111-8111-111111111111";
+    const expectedVersion = "22222222-2222-4222-8222-222222222222";
+    const rpc = vi.fn().mockResolvedValue({
+      error: null,
+      data: {
+        ok: true,
+        postId: "archive",
+        slug: "revised",
+        contentVersion: "33333333-3333-4333-8333-333333333333",
+        replayed: false,
+      },
+    });
     const repository = new SupabasePostRepository({ rpc } as never);
 
     await repository.saveEdit(
@@ -219,17 +236,21 @@ describe("manual post publication", () => {
       },
       "owner",
       ["tag"],
+      { requestId, expectedVersion },
     );
     await repository.updateStatus(["archive", "draft"], "published");
 
     expect(rpc.mock.calls).toEqual([
       [
-        "quietpress_save_post",
+        "quietpress_save_post_v2",
         {
           post_id: "archive",
           is_new: false,
           editor_id: "owner",
           tag_ids: ["tag"],
+          request_id: requestId,
+          expected_version: expectedVersion,
+          request_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
           post_fields: {
             title: "Revised",
             cover_image_url: null,

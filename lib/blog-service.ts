@@ -16,10 +16,20 @@ import {
   revalidateAllContent,
   revalidateCommentContent,
   revalidatePostContent,
+  revalidatePostVisibility,
   revalidateSettingsContent,
   revalidateTagContent,
 } from "@/lib/blog/revalidation";
-import type { PostStatus, PostWithTags, SiteSettings, Tag } from "@/lib/types";
+import type {
+  PostStatus,
+  PostWithTags,
+  PostSummary,
+  SiteSettings,
+  Tag,
+} from "@/lib/types";
+import { z } from "zod";
+import { normalizePostWriteUuid, type PostWriteResult } from "@/lib/post-write";
+import { createHash } from "node:crypto";
 
 export { uploadBlogMediaFromUrl } from "@/lib/blog/media-service";
 
@@ -30,6 +40,7 @@ export interface BlogServiceContext {
 }
 
 export interface CreatePostDraftInput {
+  request_id: string;
   title: string;
   content_markdown: string;
   excerpt?: string | null;
@@ -43,6 +54,8 @@ export interface CreatePostDraftInput {
 
 export interface UpdatePostInput {
   id: string;
+  request_id: string;
+  expected_version: string;
   title?: string;
   content_markdown?: string;
   excerpt?: string | null;
@@ -88,6 +101,7 @@ function serializePost(post: PostWithTags) {
     published_at: post.published_at,
     created_at: post.created_at,
     updated_at: post.updated_at,
+    content_version: post.content_version,
     tags: post.tags,
   };
 }
@@ -111,13 +125,89 @@ async function resolveTagIds(
   if (!slugs || slugs.length === 0) return [];
   const requested = new Set(slugs.map((slug) => slug.trim()).filter(Boolean));
   const tags = await getAllTags(context);
+  const missing = [...requested].filter(
+    (slug) => !tags.some((tag) => tag.slug === slug),
+  );
+  if (missing.length)
+    throw new z.ZodError([
+      {
+        code: z.ZodIssueCode.custom,
+        path: ["tag_slugs"],
+        message: "Read blog.list_tags and use existing tag slugs.",
+      },
+    ]);
   return tags.filter((tag) => requested.has(tag.slug)).map((tag) => tag.id);
+}
+
+function serializePostReceipt(saved: PostWriteResult, requestId: string) {
+  return {
+    id: saved.id,
+    slug: saved.slug,
+    content_version: saved.contentVersion,
+    replayed: saved.replayed,
+    request_id: requestId,
+  };
+}
+
+function mcpPostRequestHash(
+  editorId: string,
+  input: CreatePostDraftInput | UpdatePostInput,
+  isNew: boolean,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        version: 1,
+        source: "mcp-post-write",
+        editorId: normalizePostWriteUuid(editorId),
+        isNew,
+        postId: normalizePostWriteUuid(
+          "id" in input ? input.id : input.request_id,
+        ),
+        expectedVersion:
+          "expected_version" in input
+            ? normalizePostWriteUuid(input.expected_version)
+            : null,
+        fields: {
+          title: input.title,
+          content_markdown: input.content_markdown,
+          excerpt: input.excerpt,
+          cover_image_url: input.cover_image_url,
+          seo_title: input.seo_title,
+          seo_description: input.seo_description,
+          canonical_url: input.canonical_url,
+          noindex: input.noindex,
+          tag_slugs:
+            input.tag_slugs === undefined
+              ? undefined
+              : [
+                  ...new Set(
+                    input.tag_slugs.map((slug) => slug.trim()).filter(Boolean),
+                  ),
+                ].sort(),
+        },
+      }),
+    )
+    .digest("hex");
 }
 
 export async function searchBlogPosts(
   context: BlogServiceContext,
   input: { query?: string; status?: PostStatus | "all"; limit?: number },
-) {
+): Promise<
+  Pick<
+    PostSummary,
+    | "id"
+    | "title"
+    | "slug"
+    | "excerpt"
+    | "status"
+    | "published_at"
+    | "updated_at"
+    | "content_version"
+    | "tags"
+  >[]
+> {
   const query = (input.query || "").trim().toLowerCase();
   const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
 
@@ -135,6 +225,7 @@ export async function searchBlogPosts(
     status: post.status,
     published_at: post.published_at,
     updated_at: post.updated_at,
+    content_version: post.content_version,
     tags: post.tags,
   }));
 }
@@ -145,7 +236,7 @@ export async function getBlogPost(
 ) {
   const repos = createRepositories(context.supabase);
   const post = input.id
-    ? await repos.posts.getById(input.id)
+    ? await repos.posts.getById(normalizePostWriteUuid(input.id))
     : input.slug
       ? await repos.posts.getBySlugAny(input.slug)
       : null;
@@ -157,51 +248,83 @@ export async function createBlogPostDraft(
   context: BlogServiceContext,
   input: CreatePostDraftInput,
 ) {
+  z.string().uuid().parse(input.request_id);
+  input = { ...input, request_id: normalizePostWriteUuid(input.request_id) };
   const repos = createRepositories(context.supabase);
+  const requestHash = mcpPostRequestHash(context.userId, input, true);
+  const receipt = await repos.posts.readWriteReceipt(
+    context.userId,
+    input.request_id,
+    requestHash,
+  );
+  if (receipt) {
+    revalidatePostVisibility([receipt.slug]);
+    return serializePostReceipt(receipt, input.request_id);
+  }
   const [tagIds, slug] = await Promise.all([
     resolveTagIds(context, input.tag_slugs),
-    getUniquePostSlug(repos.posts, input.title),
+    getUniquePostSlug(repos.posts, input.title, input.request_id),
   ]);
   const readingTime = calculateReadingTime(input.content_markdown);
 
-  const { id } = await repos.posts.create({
-    title: input.title,
-    slug,
-    excerpt: input.excerpt || null,
-    contentMarkdown: input.content_markdown,
-    coverImageUrl: input.cover_image_url || null,
-    status: "draft",
-    seoTitle: input.seo_title || null,
-    seoDescription: input.seo_description || null,
-    canonicalUrl: input.canonical_url || null,
-    noindex: input.noindex ?? false,
-    readingTimeMinutes: readingTime,
-    publishedAt: null,
-    authorId: context.userId,
-    tagIds,
-  });
+  const saved = await repos.posts.create(
+    {
+      title: input.title,
+      slug,
+      excerpt: input.excerpt || null,
+      contentMarkdown: input.content_markdown,
+      coverImageUrl: input.cover_image_url || null,
+      status: "draft",
+      seoTitle: input.seo_title || null,
+      seoDescription: input.seo_description || null,
+      canonicalUrl: input.canonical_url || null,
+      noindex: input.noindex ?? false,
+      readingTimeMinutes: readingTime,
+      publishedAt: null,
+      authorId: context.userId,
+      tagIds,
+    },
+    { requestId: input.request_id, requestHash },
+  );
 
-  revalidatePostContent(slug);
-  return getBlogPost(context, { id });
+  if (saved.replayed) revalidatePostVisibility([saved.slug]);
+  else revalidatePostContent(saved.slug);
+  return serializePostReceipt(saved, input.request_id);
 }
 
 export async function updateBlogPost(
   context: BlogServiceContext,
   input: UpdatePostInput,
 ) {
+  z.object({
+    request_id: z.string().uuid(),
+    expected_version: z.string().uuid(),
+  }).parse(input);
+  input = {
+    ...input,
+    id: normalizePostWriteUuid(input.id),
+    request_id: normalizePostWriteUuid(input.request_id),
+    expected_version: normalizePostWriteUuid(input.expected_version),
+  };
   const repos = createRepositories(context.supabase);
+  const requestHash = mcpPostRequestHash(context.userId, input, false);
+  const receipt = await repos.posts.readWriteReceipt(
+    context.userId,
+    input.request_id,
+    requestHash,
+  );
+  if (receipt) {
+    revalidatePostVisibility([receipt.slug]);
+    if (input.tag_slugs) revalidateTagContent();
+    return serializePostReceipt(receipt, input.request_id);
+  }
   const existing = await repos.posts.getById(input.id);
-  if (!existing) throw new Error("Post not found");
 
   const update: Parameters<typeof repos.posts.saveEdit>[1] = {};
-  let nextSlug = existing.slug;
 
   if (input.title !== undefined) {
     update.title = input.title;
-    nextSlug = await getUniquePostSlug(repos.posts, input.title, input.id);
-    if (nextSlug !== existing.slug) {
-      update.slug = nextSlug;
-    }
+    update.slug = await getUniquePostSlug(repos.posts, input.title, input.id);
   }
   if (input.content_markdown !== undefined) {
     update.contentMarkdown = input.content_markdown;
@@ -220,13 +343,28 @@ export async function updateBlogPost(
   const tagIds = input.tag_slugs
     ? await resolveTagIds(context, input.tag_slugs)
     : null;
-  await repos.posts.saveEdit(input.id, update, context.userId, tagIds);
+  const saved = await repos.posts.saveEdit(
+    input.id,
+    update,
+    context.userId,
+    tagIds,
+    {
+      requestId: input.request_id,
+      expectedVersion: input.expected_version,
+      requestHash,
+    },
+  );
 
-  revalidatePostContent(nextSlug, existing.slug);
+  if (saved.replayed || (existing && saved.slug !== existing.slug))
+    revalidatePostVisibility([
+      saved.slug,
+      ...(existing ? [existing.slug] : []),
+    ]);
+  else revalidatePostContent(saved.slug, existing?.slug);
   if (input.tag_slugs) {
     revalidateTagContent();
   }
-  return getBlogPost(context, { id: input.id });
+  return serializePostReceipt(saved, input.request_id);
 }
 
 export async function setBlogPostStatus(
@@ -240,14 +378,14 @@ export async function setBlogPostStatus(
 
   await repos.posts.updateStatus([id], status);
 
-  revalidatePostContent(existing.slug);
+  revalidatePostVisibility([existing.slug]);
   return getBlogPost(context, { id });
 }
 
 export async function deleteBlogPost(context: BlogServiceContext, id: string) {
   const repos = createRepositories(context.supabase);
   const { slug } = await repos.posts.delete(id);
-  revalidatePostContent(slug);
+  if (slug) revalidatePostVisibility([slug]);
   return { id, deleted: true };
 }
 
@@ -399,12 +537,14 @@ export async function importBlogMigrationPackage(
   context: BlogServiceContext,
   migrationPackage: QuietPressExportV1,
   options: MigrationImportOptions,
+  operationId: string,
 ) {
   const result = await importQuietPressPackage(
     context.supabase,
     migrationPackage,
     options,
     context.resolveStorage,
+    { operationId, editorId: context.userId },
   );
   revalidateAllContent();
   return result;

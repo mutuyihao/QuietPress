@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   AlertTriangle,
   CheckCircle,
@@ -15,9 +15,10 @@ import type {
   MigrationPostAction,
   MigrationTagAction,
   QuietPressExportV1,
+  MigrationImportOptions,
 } from "@/lib/migration/types";
 import { MAX_IMPORT_JSON_BYTES } from "@/lib/migration/limits";
-import { readApiJson } from "@/lib/api-client";
+import { getApiErrorMessage, readApiJson } from "@/lib/api-client";
 import { DEFAULT_LOCALE } from "@/lib/date-format";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,6 +40,9 @@ import {
 } from "@/components/ui/select";
 
 interface ImportResult {
+  operationId?: string;
+  replayed?: boolean;
+  cleanupNeedsReview?: boolean;
   database: {
     settings_imported?: boolean;
     tags_created?: number;
@@ -53,6 +57,67 @@ interface ImportResult {
     uploaded: ImportedMediaResult[];
     failed: ImportedMediaResult[];
     skipped: ImportedMediaResult[];
+  };
+}
+
+const PENDING_IMPORT_KEY = "quietpress_migration_pending_v1";
+type ImportRequest = {
+  operationId: string;
+  package: QuietPressExportV1;
+  options: MigrationImportOptions;
+};
+type PendingImport = {
+  schema: 1;
+  request: ImportRequest;
+  fileName: string;
+  createdAt: string;
+  status: "unknown" | "rejected" | "cleanup" | "reused";
+  error?: string;
+  cleanupRequired?: boolean;
+};
+
+class ImportFailure extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
+function readPendingImport(raw: string): PendingImport | null {
+  const value = JSON.parse(raw);
+  const request = value?.request;
+  if (
+    value?.schema !== 1 ||
+    !request ||
+    typeof request.operationId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      request.operationId,
+    ) ||
+    !request.package ||
+    typeof request.package !== "object" ||
+    !request.options ||
+    typeof request.options.importSettings !== "boolean" ||
+    typeof request.options.importMedia !== "boolean" ||
+    !request.options.postActions ||
+    typeof request.options.postActions !== "object" ||
+    !request.options.tagActions ||
+    typeof request.options.tagActions !== "object"
+  )
+    return null;
+  return {
+    schema: 1,
+    request,
+    fileName:
+      typeof value.fileName === "string" ? value.fileName : "已保存的迁移包",
+    createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+    status: ["rejected", "cleanup", "reused"].includes(value.status)
+      ? value.status
+      : "unknown",
+    error: typeof value.error === "string" ? value.error : undefined,
+    cleanupRequired:
+      value.cleanupRequired === true || value.status === "cleanup",
   };
 }
 
@@ -102,21 +167,37 @@ async function fetchPreview(
   return readApiJson<MigrationPreview>(response);
 }
 
-async function runImport(
-  migrationPackage: QuietPressExportV1,
-  options: {
-    importSettings: boolean;
-    importMedia: boolean;
-    postActions: Record<string, MigrationPostAction>;
-    tagActions: Record<string, MigrationTagAction>;
-  },
-): Promise<ImportResult> {
+async function runImport(request: ImportRequest): Promise<ImportResult> {
   const response = await fetch("/api/admin/migration/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ package: migrationPackage, options }),
+    body: JSON.stringify(request),
   });
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  if (!response.ok || body?.ok === false) {
+    throw new ImportFailure(
+      getApiErrorMessage(body, "导入请求失败，请核对原操作。"),
+      typeof body?.error?.code === "string" ? body.error.code : undefined,
+    );
+  }
   const data = await readApiJson<{ result: ImportResult }>(response);
+  if (
+    !data?.result?.database ||
+    !Array.isArray(data.result.media?.uploaded) ||
+    !Array.isArray(data.result.media?.failed) ||
+    !Array.isArray(data.result.media?.skipped)
+  ) {
+    throw new ImportFailure("未收到完整导入回执，请继续核对原操作。");
+  }
+  if (
+    data.result.operationId &&
+    data.result.operationId !== request.operationId
+  ) {
+    throw new ImportFailure("导入回执的操作 ID 不一致，请保留原操作核对。");
+  }
   return data.result;
 }
 
@@ -172,6 +253,15 @@ function MediaResultList({
 }
 
 export function MigrationManager() {
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState<PendingImport | null>(null);
+  const pendingRef = useRef<PendingImport | null>(null);
+  const importingRef = useRef(false);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [unreadablePending, setUnreadablePending] = useState<string | null>(
+    null,
+  );
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [migrationPackage, setMigrationPackage] =
     useState<QuietPressExportV1 | null>(null);
@@ -188,6 +278,98 @@ export function MigrationManager() {
   const [isPreviewPending, startPreviewTransition] = useTransition();
   const [isImportPending, startImportTransition] = useTransition();
   const [isExportPending, startExportTransition] = useTransition();
+  const locked =
+    !ready ||
+    Boolean(pending || result || unreadablePending) ||
+    isImportPending;
+
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      try {
+        const raw = sessionStorage.getItem(PENDING_IMPORT_KEY);
+        if (raw) {
+          let restored: PendingImport | null = null;
+          try {
+            restored = readPendingImport(raw);
+          } catch {
+            /* Keep the unreadable record for manual inspection. */
+          }
+          if (restored) {
+            pendingRef.current = restored;
+            setPending(restored);
+            setSelectedFileName(restored.fileName);
+          } else setUnreadablePending(raw);
+        }
+      } catch {
+        setStorageWarning(
+          "浏览器无法读取导入恢复记录。新操作仅能在本页保留，请下载操作信息后再离开。",
+        );
+      }
+      setReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const rememberPending = (next: PendingImport) => {
+    pendingRef.current = next;
+    setPending(next);
+    try {
+      sessionStorage.setItem(PENDING_IMPORT_KEY, JSON.stringify(next));
+      setStorageWarning(null);
+    } catch {
+      setStorageWarning(
+        "浏览器未能保存这次导入请求（可能超过存储容量）。目前仅本页保留原请求；请下载本次导入信息，刷新或关闭页面后不能保证恢复。",
+      );
+    }
+  };
+  const clearPending = () => {
+    pendingRef.current = null;
+    setPending(null);
+    try {
+      sessionStorage.removeItem(PENDING_IMPORT_KEY);
+      setStorageWarning(null);
+    } catch {
+      setStorageWarning(
+        "浏览器未能清除旧恢复记录；刷新后可能需要再次核对相同操作 ID。",
+      );
+    }
+  };
+
+  const downloadPending = () => {
+    const snapshot = pendingRef.current;
+    const raw = snapshot
+      ? JSON.stringify(snapshot, null, 2)
+      : unreadablePending;
+    if (!raw) return;
+    const url = URL.createObjectURL(
+      new Blob([raw], { type: "application/json" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `quietpress-import-${snapshot?.request.operationId ?? "recovery"}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const beginNewImport = () => {
+    if (
+      importingRef.current ||
+      (!result && pendingRef.current?.status !== "rejected")
+    )
+      return;
+    clearPending();
+    setResult(null);
+    setPreview(null);
+    setMigrationPackage(null);
+    setSelectedFileName(null);
+    setPostActions({});
+    setTagActions({});
+    setFileInputKey((value) => value + 1);
+  };
   const downloadExport = () =>
     startExportTransition(async () => {
       try {
@@ -214,6 +396,13 @@ export function MigrationManager() {
     });
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (
+      locked ||
+      pendingRef.current ||
+      importingRef.current ||
+      isPreviewPending
+    )
+      return;
     const file = event.target.files?.[0];
     if (!file) return;
 
@@ -256,29 +445,77 @@ export function MigrationManager() {
   };
 
   const handleImport = () => {
-    if (!migrationPackage || !preview) return;
+    if (!ready || importingRef.current || result || unreadablePending) return;
+    let operation = pendingRef.current;
+    if (!operation) {
+      if (!migrationPackage || !preview) return;
+      operation = {
+        schema: 1,
+        request: structuredClone({
+          operationId: crypto.randomUUID(),
+          package: migrationPackage,
+          options: { importSettings, importMedia, postActions, tagActions },
+        }),
+        fileName: selectedFileName ?? "迁移包",
+        createdAt: new Date().toISOString(),
+        status: "unknown",
+      };
+    }
+    const submitted = {
+      ...operation,
+      status: "unknown" as const,
+      error: undefined,
+    };
+    rememberPending(submitted);
+    importingRef.current = true;
 
     startImportTransition(async () => {
       try {
-        const nextResult = await runImport(migrationPackage, {
-          importSettings,
-          importMedia,
-          postActions,
-          tagActions,
+        const nextResult = await runImport(submitted.request);
+        setResult({
+          ...nextResult,
+          operationId: nextResult.operationId ?? submitted.request.operationId,
+          cleanupNeedsReview: submitted.cleanupRequired === true,
         });
-        setResult(nextResult);
-        toast.success("导入完成");
+        clearPending();
+        toast.success(
+          nextResult.replayed ? "已确认先前导入，无需再次导入。" : "导入完成",
+        );
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "导入失败");
+        const code = error instanceof ImportFailure ? error.code : undefined;
+        const message =
+          error instanceof Error ? error.message : "导入结果尚未确认";
+        const status =
+          code === "MIGRATION_IMPORT_REJECTED"
+            ? "rejected"
+            : code === "IMPORT_REQUEST_REUSED"
+              ? "reused"
+              : [
+                    "MIGRATION_IMPORT_CLEANUP_FAILED",
+                    "MIGRATION_CLEANUP_FAILED",
+                  ].includes(code ?? "")
+                ? "cleanup"
+                : "unknown";
+        rememberPending({
+          ...submitted,
+          status,
+          error: message,
+          cleanupRequired: submitted.cleanupRequired || status === "cleanup",
+        });
+        toast.error(message);
+      } finally {
+        importingRef.current = false;
       }
     });
   };
 
   const updatePostAction = (slug: string, action: MigrationPostAction) => {
+    if (locked || pendingRef.current) return;
     setPostActions((current) => ({ ...current, [slug]: action }));
   };
 
   const updateTagAction = (slug: string, action: MigrationTagAction) => {
+    if (locked || pendingRef.current) return;
     setTagActions((current) => ({ ...current, [slug]: action }));
   };
 
@@ -316,11 +553,12 @@ export function MigrationManager() {
             <div className="space-y-2">
               <Label htmlFor="migrationFile">迁移包 JSON 文件</Label>
               <Input
+                key={fileInputKey}
                 id="migrationFile"
                 type="file"
                 accept="application/json,.json"
                 onChange={handleFileChange}
-                disabled={isPreviewPending || isImportPending}
+                disabled={isPreviewPending || locked}
               />
             </div>
             <p className="text-xs text-muted-foreground">
@@ -337,6 +575,96 @@ export function MigrationManager() {
           </CardContent>
         </Card>
       </div>
+
+      {storageWarning && (
+        <p role="alert" className="text-sm text-destructive">
+          {storageWarning}
+        </p>
+      )}
+
+      {unreadablePending && (
+        <Card role="region" aria-label="导入恢复记录异常">
+          <CardHeader>
+            <CardTitle>导入恢复记录无法读取</CardTitle>
+            <CardDescription>
+              请先下载记录核对之前的操作。本页保留这份记录，暂不创建新的导入。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button type="button" variant="outline" onClick={downloadPending}>
+              下载本次导入信息
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {pending && (
+        <Card role="region" aria-label="核对导入操作">
+          <CardHeader>
+            <CardTitle>
+              {isImportPending
+                ? "正在确认这次导入"
+                : pending.status === "rejected"
+                  ? "导入已确认回滚"
+                  : "这次导入需要核对"}
+            </CardTitle>
+            <CardDescription>
+              {pending.status === "rejected"
+                ? "服务器已确认回滚。可以重试原请求，也可以明确开始新的导入后修改包或选项。"
+                : pending.status === "cleanup"
+                  ? "服务器报告媒体清理未完成，内容可能已提交。请保留操作 ID，继续核对原操作。"
+                  : pending.status === "reused"
+                    ? "此操作 ID 与服务器记录不一致。原包和选项已保留，请下载信息核对；本页不会为它自动生成新操作。"
+                    : "原包和选项已锁定。继续核对会发送同一个操作 ID 和原请求，已提交的导入会返回原结果。"}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              迁移包：{pending.fileName}
+            </p>
+            <div className="space-y-2">
+              <Label htmlFor="migration-operation-id">本次导入操作 ID</Label>
+              <Input
+                id="migration-operation-id"
+                readOnly
+                value={pending.request.operationId}
+                className="font-mono text-xs"
+              />
+            </div>
+            {pending.error && (
+              <p role="alert" className="text-sm text-destructive">
+                {pending.error}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={handleImport}
+                disabled={isImportPending}
+              >
+                {isImportPending
+                  ? "正在核对..."
+                  : pending.status === "rejected"
+                    ? "重试这次导入"
+                    : "继续核对并重试"}
+              </Button>
+              <Button type="button" variant="outline" onClick={downloadPending}>
+                下载本次导入信息
+              </Button>
+              {pending.status === "rejected" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={beginNewImport}
+                  disabled={isImportPending}
+                >
+                  开始新的导入
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {preview && (
         <Card>
@@ -378,10 +706,11 @@ export function MigrationManager() {
               <label className="flex items-start gap-3 rounded-lg border border-border p-4">
                 <Checkbox
                   checked={importSettings}
-                  onCheckedChange={(checked) =>
-                    setImportSettings(Boolean(checked))
-                  }
-                  disabled={!preview.summary.settings || isImportPending}
+                  onCheckedChange={(checked) => {
+                    if (!locked && !pendingRef.current)
+                      setImportSettings(Boolean(checked));
+                  }}
+                  disabled={!preview.summary.settings || locked}
                 />
                 <span>
                   <span className="block text-sm font-medium text-foreground">
@@ -396,10 +725,11 @@ export function MigrationManager() {
               <label className="flex items-start gap-3 rounded-lg border border-border p-4">
                 <Checkbox
                   checked={importMedia}
-                  onCheckedChange={(checked) =>
-                    setImportMedia(Boolean(checked))
-                  }
-                  disabled={preview.summary.media === 0 || isImportPending}
+                  onCheckedChange={(checked) => {
+                    if (!locked && !pendingRef.current)
+                      setImportMedia(Boolean(checked));
+                  }}
+                  disabled={preview.summary.media === 0 || locked}
                 />
                 <span>
                   <span className="block text-sm font-medium text-foreground">
@@ -446,9 +776,12 @@ export function MigrationManager() {
                               value as MigrationPostAction,
                             )
                           }
-                          disabled={isImportPending}
+                          disabled={locked}
                         >
-                          <SelectTrigger className="w-full">
+                          <SelectTrigger
+                            className="w-full"
+                            aria-label={`文章 ${conflict.slug} 的导入方式`}
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -499,9 +832,12 @@ export function MigrationManager() {
                               value as MigrationTagAction,
                             )
                           }
-                          disabled={isImportPending}
+                          disabled={locked}
                         >
-                          <SelectTrigger className="w-full">
+                          <SelectTrigger
+                            className="w-full"
+                            aria-label={`标签 ${conflict.slug} 的导入方式`}
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -522,12 +858,18 @@ export function MigrationManager() {
               <Button
                 type="button"
                 onClick={handleImport}
-                disabled={isImportPending || !migrationPackage}
+                disabled={locked || !migrationPackage}
               >
                 {isImportPending && (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 )}
-                {isImportPending ? "正在导入..." : "确认并执行导入"}
+                {isImportPending
+                  ? "正在导入..."
+                  : result
+                    ? "导入已确认"
+                    : pending
+                      ? "本次导入待确认"
+                      : "确认并执行导入"}
               </Button>
             </div>
           </CardContent>
@@ -542,10 +884,23 @@ export function MigrationManager() {
               导入结果
             </CardTitle>
             <CardDescription>
-              内容已写入，缓存已刷新。媒体失败项不会阻断内容导入。
+              {result.replayed
+                ? "已确认先前导入，无需再次导入。下方展示同一次操作的完整结果。"
+                : "内容已写入，缓存已刷新。媒体失败项不会阻断内容导入。"}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
+            {result.operationId && (
+              <p className="break-all text-xs text-muted-foreground">
+                操作 ID：{result.operationId}
+              </p>
+            )}
+            {result.cleanupNeedsReview && (
+              <p role="alert" className="text-sm text-destructive">
+                内容导入已确认。先前报告的媒体清理失败仍需按操作 ID
+                检查；这次结果回放不代表遗留文件已清理。
+              </p>
+            )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <ResultStat
                 label="设置已导入"
@@ -595,6 +950,9 @@ export function MigrationManager() {
                 items={result.media.skipped}
               />
             </div>
+            <Button type="button" variant="outline" onClick={beginNewImport}>
+              开始新的导入
+            </Button>
           </CardContent>
         </Card>
       )}

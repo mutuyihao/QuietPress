@@ -78,9 +78,9 @@ export function getPostgresExecutor(
   return client;
 }
 
-export async function initializePostgresSchema(db: D1Executor) {
+export function postgresSchemaStatements(): string[] {
   const timestamp = dialects.postgres.utcNow;
-  const statements = [
+  return [
     ...commonSchema("postgres"),
     `CREATE OR REPLACE FUNCTION quietpress.touch_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN NEW.updated_at := ${timestamp}; RETURN NEW; END $$`,
@@ -103,7 +103,10 @@ export async function initializePostgresSchema(db: D1Executor) {
     "CREATE TRIGGER revisions_retain AFTER INSERT ON post_revisions FOR EACH ROW EXECUTE FUNCTION quietpress.trim_revisions()",
     "INSERT INTO site_settings(id) VALUES ('main') ON CONFLICT(id) DO NOTHING",
   ];
-  await migrateApplicationSchema(db, "postgres", statements);
+}
+
+export async function initializePostgresSchema(db: D1Executor) {
+  await migrateApplicationSchema(db, "postgres", postgresSchemaStatements());
 }
 
 export function createPostgresDataClient(

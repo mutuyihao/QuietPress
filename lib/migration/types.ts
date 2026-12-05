@@ -91,6 +91,10 @@ export const migrationImportOptionsSchema = z.object({
 });
 
 export const migrationImportRequestSchema = z.object({
+  operationId: z
+    .string()
+    .uuid()
+    .transform((value) => value.toLowerCase()),
   package: quietPressExportV1Schema,
   options: migrationImportOptionsSchema,
 });
@@ -104,6 +108,11 @@ export type MigrationTagAction = z.infer<typeof migrationTagActionSchema>;
 export type MigrationImportOptions = z.infer<
   typeof migrationImportOptionsSchema
 >;
+
+export interface MigrationImportOperation {
+  operationId: string;
+  editorId: string;
+}
 
 export interface MigrationPostConflict {
   slug: string;

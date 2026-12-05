@@ -16,7 +16,9 @@ QuietPress 是单管理员个人博客，提供 Markdown 写作、评论审核�
 - 公开站点：分页文章列表、文章详情、标签页、关于页、RSS、Sitemap、Robots。
 - 内容渲染：Markdown 渲染、HTML 消毒、文章目录、代码块增强、相关文章、分享按钮。
 - 后台管理：文章 CRUD、草稿/发布/归档、批量发布/归档/删除、标签管理、评论审核、媒体库、存储管理、站点设置。
+- 写作保护：独立本地草稿、多窗口版本冲突检查、保存回执及断网重试，后台检索覆盖全站文章。
 - 迁移工具：导出/导入 QuietPress v1 迁移包，支持文章、标签、站点设置和媒体 URL 重拉。
+- 完整内容备份：v2 包内保存原始图片与校验值、评论、修订、旧链接和阅读记录，可在源站离线时恢复到空站。
 - AI 操作：内置 Remote MCP 服务，支持 OAuth PKCE、Dynamic Client Registration、scope 授权、审计和撤销。
 - 上传与存储：自托管支持本地媒体目录，也支持 Supabase Storage、S3 和 Cloudflare R2。
 - 数据与安全：单管理员认证、Supabase RLS 或服务端 SQL 访问控制、Zod 输入校验、评论服务端消毒、基础限流、安全响应头、Cron 密钥保护。
@@ -50,13 +52,19 @@ corepack pnpm dev
 
 ```sh
 pnpm dev
+pnpm db:migrate --status
 pnpm db:migrate
+pnpm db:migrate --check
 pnpm test:release
 pnpm build
+pnpm test:e2e
+pnpm benchmark:content --output /tmp/quietpress-content-benchmark.json
 pnpm start
 ```
 
 `pnpm build` 构建应用，预渲染时会读取当前环境的公开内容。空配置也可构建。安装向导、显式迁移命令及已配置的 Vercel Production Supabase 发布入口会运行数据库迁移。[构建与升级](docs/setup.md)
+
+迁移命令默认升级已有安装；新库预建需显式执行 `pnpm db:migrate sqlite --initialize`（或选定其它数据库）。`--status` 只读查看，`--check` 可作为部署门禁。
 
 ## 文档
 
@@ -64,6 +72,8 @@ pnpm start
 - [docs/ai-mcp-access.md](docs/ai-mcp-access.md): AI/MCP 操作博客的功能说明、OAuth 接入、客户端配置和安全指南。
 - [docs/architecture.md](docs/architecture.md): 架构、路由、数据模型、缓存、安全边界、部署模型和已知限制。
 - [docs/release-checklist.md](docs/release-checklist.md): 发布门禁和部署后 smoke test。
+- [docs/performance-baseline.md](docs/performance-baseline.md): 固定数据集、读取基准及实测结果。
+- [docs/optimization-implementation.md](docs/optimization-implementation.md): 六项优化的实现、回归与升级说明。
 - [CHANGELOG.md](CHANGELOG.md): 版本记录。
 - [SECURITY.md](SECURITY.md): 安全边界和漏洞报告。
 

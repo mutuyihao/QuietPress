@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element -- Admin media previews may point at private/custom storage URLs. */
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useReducer, useRef, useState, useTransition } from "react";
 import {
   Check,
   Copy,
@@ -30,8 +30,15 @@ interface MediaLibraryProps {
   showUsage?: boolean;
 }
 
+interface MediaCatalog {
+  provider: string;
+  files: StoredFile[];
+  nextCursor: string | null;
+}
+
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return "未知大小";
+  if (bytes === 0) return "0 B";
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
   return `${Math.max(1, Math.round(bytes / 1024))}KB`;
 }
@@ -46,18 +53,6 @@ function formatDate(value: string | null): string {
   }).format(new Date(value));
 }
 
-async function fetchMedia(query: string) {
-  const params = new URLSearchParams({ kind: "image" });
-  if (query.trim()) params.set("q", query.trim());
-
-  const res = await fetch(`/api/admin/media?${params.toString()}`);
-  return readApiJson<{
-    provider: string;
-    files: StoredFile[];
-    usage: StorageUsageOverview;
-  }>(res);
-}
-
 export function MediaLibrary({
   mode = "manage",
   uploadConfig,
@@ -65,72 +60,118 @@ export function MediaLibrary({
   showUsage = mode === "manage",
 }: MediaLibraryProps) {
   const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<string | null>(null);
-  const [files, setFiles] = useState<StoredFile[]>([]);
+  const [browse, setBrowse] = useState<{
+    query: string;
+    cursors: (string | undefined)[];
+    index: number;
+  }>({
+    query: "",
+    cursors: [undefined],
+    index: 0,
+  });
+  const [result, setResult] = useState<
+    (MediaCatalog & { requestKey: string }) | null
+  >(null);
   const [usage, setUsage] = useState<StorageUsageOverview | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
+  const activeRequest = useRef<AbortController | null>(null);
+  const usageRequest = useRef<AbortController | null>(null);
   const [previewFile, setPreviewFile] = useState<StoredFile | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const term = query.trim().toLowerCase();
+  const cursor = browse.cursors[browse.index];
+  const requestKey = JSON.stringify([browse.query, cursor, revision]);
+  const catalog =
+    result?.requestKey === requestKey && term === browse.query ? result : null;
 
-  const load = () => {
-    startTransition(async () => {
-      try {
-        const data = await fetchMedia(query);
-        setProvider(data.provider);
-        setFiles(data.files);
-        setUsage(data.usage);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "读取媒体库失败");
-      }
-    });
+  const reload = () => {
+    activeRequest.current?.abort();
+    usageRequest.current?.abort();
+    setUsageLoading(false);
+    setUsage(null);
+    setLoadError(null);
+    setBrowse({ query: term, cursors: [undefined], index: 0 });
+    refresh();
   };
 
   useEffect(() => {
-    const timer = window.setTimeout(load, 250);
+    const timer = window.setTimeout(() => {
+      setBrowse((current) =>
+        current.query === term
+          ? current
+          : { query: term, cursors: [undefined], index: 0 },
+      );
+    }, 250);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query]);
+  }, [term]);
 
-  const totalSize = useMemo(
-    () => files.reduce((sum, file) => sum + (file.size || 0), 0),
-    [files],
-  );
+  useEffect(() => () => usageRequest.current?.abort(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeRequest.current = controller;
+    startTransition(async () => {
+      try {
+        const params = new URLSearchParams({ kind: "image", limit: "24" });
+        if (browse.query) params.set("q", browse.query);
+        if (cursor) params.set("cursor", cursor);
+        const response = await fetch(`/api/admin/media?${params}`, { signal });
+        const data = await readApiJson<MediaCatalog>(response);
+        if (signal.aborted) return;
+        setResult({ ...data, requestKey });
+        setLoadError(null);
+      } catch (err) {
+        if (!signal.aborted) {
+          setLoadError(err instanceof Error ? err.message : "读取媒体库失败");
+        }
+      } finally {
+        if (activeRequest.current === controller) activeRequest.current = null;
+      }
+    });
+    return () => controller.abort();
+  }, [browse.query, cursor, requestKey]);
+
+  const files = catalog?.files ?? [];
+
+  const totalSize = files.reduce((sum, file) => sum + (file.size || 0), 0);
   const usageText =
-    showUsage && usage?.usedBytes !== null && usage?.usedBytes !== undefined
+    showUsage && usage?.usedBytes != null
       ? ` · 已用 ${formatBytes(usage.usedBytes)}`
       : "";
+
+  const loadUsage = async () => {
+    usageRequest.current?.abort();
+    const controller = new AbortController();
+    usageRequest.current = controller;
+    setUsageLoading(true);
+    try {
+      const data = await readApiJson<{ usage: StorageUsageOverview }>(
+        await fetch("/api/admin/media?usage=1", { signal: controller.signal }),
+      );
+      if (!controller.signal.aborted) {
+        setUsage(data.usage);
+        if (data.usage.usageError)
+          toast.error("读取存储用量失败，请稍后重试。");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted)
+        toast.error(
+          error instanceof Error ? error.message : "读取存储用量失败",
+        );
+    } finally {
+      if (!controller.signal.aborted) setUsageLoading(false);
+    }
+  };
 
   const copyUrl = async (file: StoredFile) => {
     await navigator.clipboard.writeText(file.url);
     setCopiedPath(file.path);
     window.setTimeout(() => setCopiedPath(null), 1200);
-  };
-
-  const reduceUsageAfterDelete = (file: StoredFile) => {
-    setUsage((current) => {
-      if (!current) return current;
-
-      const deletedBytes = file.size ?? 0;
-      const usedBytes =
-        current.usedBytes === null
-          ? null
-          : Math.max(0, current.usedBytes - deletedBytes);
-      const objectCount =
-        current.objectCount === null
-          ? null
-          : Math.max(0, current.objectCount - 1);
-
-      return {
-        ...current,
-        usedBytes,
-        objectCount,
-        availableBytes:
-          current.quotaBytes !== null && usedBytes !== null
-            ? Math.max(0, current.quotaBytes - usedBytes)
-            : current.availableBytes,
-      };
-    });
   };
 
   const deleteFile = (file: StoredFile) => {
@@ -149,13 +190,10 @@ export function MediaLibrary({
             getApiErrorMessage(await res.json().catch(() => null), "删除失败"),
           );
         }
-        setFiles((current) =>
-          current.filter((item) => item.path !== file.path),
-        );
         setPreviewFile((current) =>
           current?.path === file.path ? null : current,
         );
-        reduceUsageAfterDelete(file);
+        reload();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "删除失败");
       } finally {
@@ -170,25 +208,34 @@ export function MediaLibrary({
         <div className="flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center md:justify-between">
           <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">图片文件</p>
-            <p className="mt-1 truncate text-xs text-muted-foreground">
-              {files.length} 张 · 当前列表 {formatBytes(totalSize)}
-              {provider ? ` · ${provider}` : ""}
-              {usageText}
-            </p>
+            {catalog && (
+              <p className="mt-1 truncate text-xs text-muted-foreground">
+                本页 {files.length} 张 · {formatBytes(totalSize)}
+                {catalog.provider ? ` · ${catalog.provider}` : ""}
+                {usageText}
+              </p>
+            )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {showUsage && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={loadUsage}
+                disabled={usageLoading}
+              >
+                {usageLoading ? "正在统计…" : usage ? "更新用量" : "查看用量"}
+              </Button>
+            )}
             {mode === "manage" && uploadConfig && (
-              <ImageUpload
-                compact
-                config={uploadConfig}
-                onUploaded={() => load()}
-              />
+              <ImageUpload compact config={uploadConfig} onUploaded={reload} />
             )}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={load}
+              onClick={reload}
               disabled={isPending}
             >
               <RefreshCw
@@ -203,8 +250,14 @@ export function MediaLibrary({
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              type="search"
+              aria-label="搜索文件名或路径"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              maxLength={100}
+              onChange={(event) => {
+                setLoadError(null);
+                setQuery(event.target.value);
+              }}
               placeholder="搜索文件名或路径"
               className="h-8 pl-9 text-sm"
             />
@@ -212,10 +265,32 @@ export function MediaLibrary({
         </div>
       </div>
 
-      {files.length === 0 ? (
+      {loadError && (
+        <p role="alert" className="text-sm text-destructive">
+          {loadError}
+        </p>
+      )}
+      {!catalog ? (
+        !loadError && (
+          <p
+            role="status"
+            className="py-8 text-center text-sm text-muted-foreground"
+          >
+            正在读取图片…
+          </p>
+        )
+      ) : files.length === 0 ? (
         <div className="admin-empty p-8">
           <ImageIcon className="mx-auto h-8 w-8 text-muted-foreground/50" />
-          <p className="mt-3 text-sm text-muted-foreground">暂无图片。</p>
+          <p className="mt-3 text-sm text-muted-foreground">
+            {term
+              ? catalog.nextCursor
+                ? "本页未找到匹配的图片，可继续查找。"
+                : "本页没有匹配的图片。"
+              : catalog.nextCursor
+                ? "本页没有图片，可继续读取。"
+                : "本页暂无图片。"}
+          </p>
         </div>
       ) : (
         <div
@@ -324,6 +399,52 @@ export function MediaLibrary({
             </div>
           ))}
         </div>
+      )}
+
+      {catalog && (
+        <nav
+          className="flex flex-wrap items-center justify-between gap-3"
+          aria-label="媒体分页"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={browse.index === 0 || isPending}
+            onClick={() => {
+              setPreviewFile(null);
+              setLoadError(null);
+              setBrowse((current) => ({
+                ...current,
+                index: current.index - 1,
+              }));
+            }}
+          >
+            上一页
+          </Button>
+          <span className="text-xs text-muted-foreground" role="status">
+            第 {browse.index + 1} 页 · 按路径浏览
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!catalog.nextCursor || isPending}
+            onClick={() => {
+              const next = catalog.nextCursor;
+              if (!next) return;
+              setPreviewFile(null);
+              setLoadError(null);
+              setBrowse((current) => ({
+                ...current,
+                cursors: [...current.cursors.slice(0, current.index + 1), next],
+                index: current.index + 1,
+              }));
+            }}
+          >
+            {term ? "继续查找" : "下一页"}
+          </Button>
+        </nav>
       )}
 
       {mode === "manage" && (

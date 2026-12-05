@@ -1,4 +1,5 @@
 import { notFound, permanentRedirect } from "next/navigation";
+import { Suspense } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { coverImageSource } from "@/lib/storage/media-url";
@@ -23,6 +24,8 @@ import { ArticleLD, BreadcrumbLD } from "@/components/json-ld";
 import { RelatedPosts } from "@/components/related-posts";
 import { CommentSection } from "@/components/comment-section";
 import { getRelatedPosts } from "@/lib/related-posts";
+import { logger } from "@/lib/logger";
+import type { PostSummary } from "@/lib/types";
 import {
   postPath,
   postUrl,
@@ -38,6 +41,32 @@ interface PostPageProps {
   params: Promise<{ slug: string }>;
 }
 
+type LoadOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+// Work that can outlive the main article path must have a rejection handler
+// immediately, including when the article redirects, is missing, or fails.
+function settle<T>(promise: Promise<T>): Promise<LoadOutcome<T>> {
+  return promise.then(
+    (value) => ({ ok: true, value }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+}
+
+async function ArticleRecommendations({
+  postId,
+  result,
+}: {
+  postId: string;
+  result: Promise<LoadOutcome<PostSummary[]>>;
+}) {
+  const outcome = await result;
+  if (!outcome.ok) {
+    logger.warn("related posts unavailable", { postId, err: outcome.error });
+    return null;
+  }
+  return <RelatedPosts posts={outcome.value} />;
+}
+
 export async function generateStaticParams() {
   const slugs = await getPublishedPostSlugs();
   return slugs.map((slug) => ({ slug }));
@@ -47,8 +76,10 @@ export async function generateMetadata({
   params,
 }: PostPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const post = await getPostBySlug(slug);
-  const settings = await getSiteSettings();
+  const [post, settings] = await Promise.all([
+    Promise.resolve().then(() => getPostBySlug(slug)),
+    Promise.resolve().then(() => getSiteSettings()),
+  ]);
 
   if (!post) return { title: "Post Not Found" };
 
@@ -85,7 +116,10 @@ export async function generateMetadata({
 
 export default async function PostPage({ params }: PostPageProps) {
   const { slug } = await params;
-  const post = await getPostBySlug(slug);
+  const settingsPromise = settle(
+    Promise.resolve().then(() => getSiteSettings()),
+  );
+  const post = await Promise.resolve().then(() => getPostBySlug(slug));
 
   if (!post) {
     notFound();
@@ -95,18 +129,29 @@ export default async function PostPage({ params }: PostPageProps) {
     permanentRedirect(postPath(post.slug));
   }
 
-  const settings = await getSiteSettings();
-  const commentsEnabled = settings?.comments_enabled ?? true;
-  const readOnly = isReadOnlyPreview(getInstallationConfig());
   const contentMarkdown = removeDuplicateLeadingTitleHeading(
     post.content_markdown,
     post.title,
   );
-  const renderedContent = await renderMarkdown(contentMarkdown);
+  const relatedPosts = settle(
+    Promise.resolve().then(() =>
+      getRelatedPosts(
+        post.id,
+        post.tags.map((tag) => tag.id),
+        3,
+      ),
+    ),
+  );
+  const [renderedContent, settings] = await Promise.all([
+    Promise.resolve().then(() => renderMarkdown(contentMarkdown)),
+    settingsPromise.then((outcome) => {
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    }),
+  ]);
+  const commentsEnabled = settings?.comments_enabled ?? true;
+  const readOnly = isReadOnlyPreview(getInstallationConfig());
   const siteUrl = settings?.base_url || getDefaultSiteUrl();
-
-  const tagIds = post.tags.map((t) => t.id);
-  const relatedPosts = await getRelatedPosts(post.id, tagIds, 3);
 
   return (
     <article className="max-w-[640px] mx-auto px-6 py-16 sm:py-20 relative">
@@ -137,7 +182,7 @@ export default async function PostPage({ params }: PostPageProps) {
             </>
           )}
           <span aria-hidden="true">·</span>
-          <ShareButton />
+          <ShareButton key={post.id} />
         </div>
         <h1 className="mt-4 w-full font-serif text-[1.75rem] sm:text-[2rem] font-bold text-foreground/85 leading-tight tracking-tight">
           {post.title}
@@ -179,9 +224,11 @@ export default async function PostPage({ params }: PostPageProps) {
         dangerouslySetInnerHTML={{ __html: renderedContent.html }}
       />
 
-      <RelatedPosts posts={relatedPosts} />
+      <Suspense fallback={null}>
+        <ArticleRecommendations postId={post.id} result={relatedPosts} />
+      </Suspense>
       {commentsEnabled && (
-        <CommentSection postId={post.id} readOnly={readOnly} />
+        <CommentSection key={post.id} postId={post.id} readOnly={readOnly} />
       )}
 
       <footer className="mt-16 sm:mt-20 pt-10 border-t border-border/40">

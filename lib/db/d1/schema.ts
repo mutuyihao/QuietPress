@@ -25,8 +25,8 @@ function buildTableCatalog(
   const bool = (key: string, initial: number) =>
     `INTEGER NOT NULL DEFAULT ${initial} CHECK(${key} IN (0,1))`;
 
-  // The same catalog builds the tables and determines which identifiers may be
-  // used in queries. Authentication tables are deliberately outside the catalog.
+  // This catalog is the immutable version-1 baseline. Runtime columns added by
+  // later migrations belong in `tables`, below. Authentication stays separate.
   return {
     admin_profiles: {
       user_id: "TEXT PRIMARY KEY REFERENCES d1_owner(id) ON DELETE CASCADE",
@@ -211,7 +211,11 @@ function buildTableCatalog(
   };
 }
 
-export const tables = buildTableCatalog("sqlite");
+const baselineTables = buildTableCatalog("sqlite");
+export const tables: Record<string, Record<string, string>> = {
+  ...baselineTables,
+  posts: { ...baselineTables.posts, content_version: "TEXT NOT NULL" },
+};
 
 export const jsonColumns = new Set([
   "social_links",
@@ -234,7 +238,7 @@ export const booleanColumns = new Set([
 ]);
 
 export function commonSchema(dialect: SqlDialect) {
-  const catalog = dialect === "sqlite" ? tables : buildTableCatalog("postgres");
+  const catalog = buildTableCatalog(dialect);
   return [
     `CREATE TABLE IF NOT EXISTS d1_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, credential_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS d1_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES d1_owner(id) ON DELETE CASCADE, credential_version INTEGER NOT NULL, expires_at ${dialect === "postgres" ? "BIGINT" : "INTEGER"} NOT NULL)`,
@@ -293,8 +297,8 @@ export function commonSchema(dialect: SqlDialect) {
   ];
 }
 
-export async function initializeD1Schema(db: D1Executor): Promise<void> {
-  const sql = [
+export function d1SchemaStatements(): string[] {
+  return [
     ...commonSchema("sqlite"),
     ...[
       "posts",
@@ -310,5 +314,8 @@ export async function initializeD1Schema(db: D1Executor): Promise<void> {
      (SELECT id FROM post_revisions WHERE post_id=NEW.post_id ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 50); END`,
     "INSERT INTO site_settings(id) VALUES ('main') ON CONFLICT(id) DO NOTHING",
   ];
-  await migrateApplicationSchema(db, "sqlite", sql);
+}
+
+export async function initializeD1Schema(db: D1Executor): Promise<void> {
+  await migrateApplicationSchema(db, "sqlite", d1SchemaStatements());
 }

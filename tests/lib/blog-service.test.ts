@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PostWithTags } from "@/lib/types";
 import { createRepositories } from "@/lib/db";
-import { revalidatePostContent } from "@/lib/blog/revalidation";
+import { revalidatePostVisibility } from "@/lib/blog/revalidation";
 import { setBlogPostStatus, updateBlogPost } from "@/lib/blog-service";
 
 vi.mock("@/lib/db", () => ({
@@ -12,6 +12,7 @@ vi.mock("@/lib/blog/revalidation", () => ({
   revalidateAllContent: vi.fn(),
   revalidateCommentContent: vi.fn(),
   revalidatePostContent: vi.fn(),
+  revalidatePostVisibility: vi.fn(),
   revalidateSettingsContent: vi.fn(),
   revalidateTagContent: vi.fn(),
 }));
@@ -47,9 +48,15 @@ describe("updateBlogPost", () => {
   it("updates slug on title change and stores the old slug as a redirect", async () => {
     const existingPost = createExistingPost();
     const posts = {
+      readWriteReceipt: vi.fn().mockResolvedValue(null),
       getById: vi.fn().mockResolvedValue(existingPost),
       findSlugsByPrefix: vi.fn().mockResolvedValue([]),
-      saveEdit: vi.fn().mockResolvedValue(undefined),
+      saveEdit: vi.fn().mockResolvedValue({
+        id: "post-id",
+        slug: "new-title",
+        contentVersion: "33333333-3333-4333-8333-333333333333",
+        replayed: false,
+      }),
     };
 
     vi.mocked(createRepositories).mockReturnValue({
@@ -60,7 +67,12 @@ describe("updateBlogPost", () => {
 
     await updateBlogPost(
       { supabase: {} as never, userId: "user-id" },
-      { id: "post-id", title: "New Title" },
+      {
+        id: "post-id",
+        title: "New Title",
+        request_id: "11111111-1111-4111-8111-111111111111",
+        expected_version: "22222222-2222-4222-8222-222222222222",
+      },
     );
 
     expect(posts.saveEdit).toHaveBeenCalledWith(
@@ -68,11 +80,16 @@ describe("updateBlogPost", () => {
       { title: "New Title", slug: "new-title" },
       "user-id",
       null,
+      {
+        requestId: "11111111-1111-4111-8111-111111111111",
+        expectedVersion: "22222222-2222-4222-8222-222222222222",
+        requestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
     );
-    expect(revalidatePostContent).toHaveBeenCalledWith(
+    expect(revalidatePostVisibility).toHaveBeenCalledWith([
       "new-title",
       "stable-slug",
-    );
+    ]);
   });
 });
 
@@ -96,6 +113,6 @@ describe("setBlogPostStatus", () => {
     );
 
     expect(posts.updateStatus).toHaveBeenCalledWith([existing.id], "published");
-    expect(revalidatePostContent).toHaveBeenCalledWith(existing.slug);
+    expect(revalidatePostVisibility).toHaveBeenCalledWith([existing.slug]);
   });
 });

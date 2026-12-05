@@ -114,7 +114,7 @@ const nextConfig = {
   },
   allowedDevOrigins: ["172.18.0.1"],
   compiler: {
-    removeConsole: isDev ? false : { exclude: ["error"] },
+    removeConsole: isDev ? false : { exclude: ["error", "warn", "info"] },
   },
   experimental: {
     optimizePackageImports: ["lucide-react", "recharts"],

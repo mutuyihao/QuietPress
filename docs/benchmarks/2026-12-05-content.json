@@ -1,0 +1,550 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-05T07:57:38.436Z",
+  "seed": 1369956866,
+  "environment": {
+    "node": "v22.23.4",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M5",
+    "sqlite": "3.53.4"
+  },
+  "methodology": {
+    "engine": "isolated in-memory SQLite through actual D1 DataClient and repositories",
+    "samples": 30,
+    "warmups": 3,
+    "gzipLevel": 6,
+    "timing": "warm repository calls; excludes fixture creation, byte measurement, gzip and HTTP/browser work",
+    "returnedBytes": "JSON encoding of SQL executor rows, not network bytes",
+    "clientProps": "Admin component props serialized as JSON, not measured RSC traffic",
+    "baseline": "same filters, ordering and page sizes with full article projection; sitemap uses the same 1000-row id cursor",
+    "limitations": "No claim about end-to-end site speed, cold starts, hosted database latency, browser metrics or production cache hit rates"
+  },
+  "datasets": [
+    {
+      "posts": 100,
+      "bodyBytesPerPost": 16384,
+      "tagsPerPost": 2,
+      "statusCounts": {
+        "all": 100,
+        "draft": 10,
+        "scheduled": 10,
+        "published": 70,
+        "archived": 10
+      },
+      "fixtureSha256": "3690ca1a1a140edf6c476f70618d645ed944a9e79edab1c569642b59f1f0fea8",
+      "scenarios": {
+        "publicPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175548,
+            "gzipBytes": 45408,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 176073
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.1775829999999985,
+              "p95Ms": 0.35154099999999744
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7159,
+            "gzipBytes": 2099,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 7644
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.1218330000000023,
+              "p95Ms": 0.22454199999999958
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.92191309499395,
+            "gzipPercent": 95.37746652572234,
+            "sqlReturnedJsonPercent": 95.65861886831031
+          }
+        },
+        "adminPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 878103,
+            "gzipBytes": 221220,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 888675
+            },
+            "clientPropsJson": {
+              "jsonBytes": 878073,
+              "gzipBytes": 221184
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 1.4890829999999937,
+              "p95Ms": 1.6504999999999939
+            }
+          },
+          "optimized": {
+            "jsonBytes": 35318,
+            "gzipBytes": 7667,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 39988
+            },
+            "clientPropsJson": {
+              "jsonBytes": 35288,
+              "gzipBytes": 7642
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.41491599999997675,
+              "p95Ms": 0.5710420000000056
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.97792058562607,
+            "gzipPercent": 96.53421932917458,
+            "sqlReturnedJsonPercent": 95.50026725180747
+          }
+        },
+        "tagPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175547,
+            "gzipBytes": 45393,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 177835
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.9438330000000121,
+              "p95Ms": 1.104582999999991
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7158,
+            "gzipBytes": 2132,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 8285
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.43516700000000696,
+              "p95Ms": 0.4834590000000105
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.92245951226737,
+            "gzipPercent": 95.30324058775582,
+            "sqlReturnedJsonPercent": 95.34118705541654
+          }
+        },
+        "sitemap": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 1228356,
+            "gzipBytes": 309206,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 70,
+              "returnedJsonBytes": 1232351
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.9806669999999826,
+              "p95Ms": 1.1988750000000152
+            }
+          },
+          "optimized": {
+            "jsonBytes": 4476,
+            "gzipBytes": 432,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 70,
+              "returnedJsonBytes": 7556
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.09616700000000833,
+              "p95Ms": 0.1339580000000069
+            }
+          },
+          "reduction": {
+            "jsonPercent": 99.63561052333363,
+            "gzipPercent": 99.86028731654625,
+            "sqlReturnedJsonPercent": 99.38686299601332
+          }
+        }
+      }
+    },
+    {
+      "posts": 1000,
+      "bodyBytesPerPost": 16384,
+      "tagsPerPost": 2,
+      "statusCounts": {
+        "all": 1000,
+        "draft": 100,
+        "scheduled": 100,
+        "published": 700,
+        "archived": 100
+      },
+      "fixtureSha256": "91475343cc869217c17b20823f029d38998e73dbe44e7b8528d79a5102067c64",
+      "scenarios": {
+        "publicPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175569,
+            "gzipBytes": 45412,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 176094
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.1890830000000392,
+              "p95Ms": 0.25662499999998545
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7171,
+            "gzipBytes": 2130,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 7655
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.13970900000003894,
+              "p95Ms": 0.1867080000000101
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.91556595982208,
+            "gzipPercent": 95.30960979476791,
+            "sqlReturnedJsonPercent": 95.65288993378537
+          }
+        },
+        "adminPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 878283,
+            "gzipBytes": 221516,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 888850
+            },
+            "clientPropsJson": {
+              "jsonBytes": 878251,
+              "gzipBytes": 221480
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 1.4723750000000564,
+              "p95Ms": 1.5526670000000422
+            }
+          },
+          "optimized": {
+            "jsonBytes": 35441,
+            "gzipBytes": 7704,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 40108
+            },
+            "clientPropsJson": {
+              "jsonBytes": 35409,
+              "gzipBytes": 7677
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.43345799999997325,
+              "p95Ms": 0.8219159999999874
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.96474029441535,
+            "gzipPercent": 96.52214738438758,
+            "sqlReturnedJsonPercent": 95.48765258480059
+          }
+        },
+        "tagPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175569,
+            "gzipBytes": 45455,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 177856
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 3.414291999999932,
+              "p95Ms": 3.7085839999999735
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7170,
+            "gzipBytes": 2130,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 8296
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 2.30179099999998,
+              "p95Ms": 2.526042000000075
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.91613553645576,
+            "gzipPercent": 95.31404685953142,
+            "sqlReturnedJsonPercent": 95.33555235696294
+          }
+        },
+        "sitemap": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 12285284,
+            "gzipBytes": 3080728,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 700,
+              "returnedJsonBytes": 12325238
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 25.851249999999936,
+              "p95Ms": 27.801666999999952
+            }
+          },
+          "optimized": {
+            "jsonBytes": 45427,
+            "gzipBytes": 3993,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 700,
+              "returnedJsonBytes": 76227
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.9470830000000205,
+              "p95Ms": 1.2542500000001837
+            }
+          },
+          "reduction": {
+            "jsonPercent": 99.63023239837192,
+            "gzipPercent": 99.87038777847313,
+            "sqlReturnedJsonPercent": 99.38153729769762
+          }
+        }
+      }
+    },
+    {
+      "posts": 10000,
+      "bodyBytesPerPost": 16384,
+      "tagsPerPost": 2,
+      "statusCounts": {
+        "all": 10000,
+        "draft": 1000,
+        "scheduled": 1000,
+        "published": 7000,
+        "archived": 1000
+      },
+      "fixtureSha256": "160c4fa1df1967418e8b5819f2025d0bb7167a2e6edb1308dfed7b30e708d5bf",
+      "scenarios": {
+        "publicPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175593,
+            "gzipBytes": 45484,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 176117
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.40020800000002055,
+              "p95Ms": 0.47395800000003874
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7183,
+            "gzipBytes": 2112,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 2,
+              "returnedRows": 11,
+              "returnedJsonBytes": 7666
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.34733300000016243,
+              "p95Ms": 0.3755420000002232
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.90929023366535,
+            "gzipPercent": 95.35660891742151,
+            "sqlReturnedJsonPercent": 95.64721179670332
+          }
+        },
+        "adminPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 878392,
+            "gzipBytes": 221104,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 888958
+            },
+            "clientPropsJson": {
+              "jsonBytes": 878358,
+              "gzipBytes": 221067
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 1.7398749999997563,
+              "p95Ms": 2.0544169999998303
+            }
+          },
+          "optimized": {
+            "jsonBytes": 35498,
+            "gzipBytes": 7690,
+            "sql": {
+              "executorCalls": 1,
+              "sqlStatements": 1,
+              "returnedRows": 1,
+              "returnedJsonBytes": 40162
+            },
+            "clientPropsJson": {
+              "jsonBytes": 35464,
+              "gzipBytes": 7663
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 0.672291999999743,
+              "p95Ms": 0.7755409999999756
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.95875190120128,
+            "gzipPercent": 96.52199869744554,
+            "sqlReturnedJsonPercent": 95.48212626468292
+          }
+        },
+        "tagPage": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 175591,
+            "gzipBytes": 45387,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 177877
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 38.076624999999694,
+              "p95Ms": 41.21175000000039
+            }
+          },
+          "optimized": {
+            "jsonBytes": 7182,
+            "gzipBytes": 2134,
+            "sql": {
+              "executorCalls": 2,
+              "sqlStatements": 3,
+              "returnedRows": 12,
+              "returnedJsonBytes": 8307
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 35.00724999999966,
+              "p95Ms": 37.0034999999998
+            }
+          },
+          "reduction": {
+            "jsonPercent": 95.90981314532065,
+            "gzipPercent": 95.29821314473307,
+            "sqlReturnedJsonPercent": 95.32991898896428
+          }
+        },
+        "sitemap": {
+          "equivalent": true,
+          "baseline": {
+            "jsonBytes": 122866914,
+            "gzipBytes": 30815357,
+            "sql": {
+              "executorCalls": 8,
+              "sqlStatements": 8,
+              "returnedRows": 7000,
+              "returnedJsonBytes": 123266461
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 193.0467919999992,
+              "p95Ms": 204.01295799999934
+            }
+          },
+          "optimized": {
+            "jsonBytes": 461228,
+            "gzipBytes": 47264,
+            "sql": {
+              "executorCalls": 8,
+              "sqlStatements": 8,
+              "returnedRows": 7000,
+              "returnedJsonBytes": 769236
+            },
+            "timing": {
+              "samples": 30,
+              "p50Ms": 16.95837500000016,
+              "p95Ms": 18.35491600000023
+            }
+          },
+          "reduction": {
+            "jsonPercent": 99.62461171605564,
+            "gzipPercent": 99.84662192944901,
+            "sqlReturnedJsonPercent": 99.3759567738381
+          }
+        }
+      }
+    }
+  ]
+}

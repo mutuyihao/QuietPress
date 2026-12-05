@@ -5,10 +5,10 @@ import {
   DEFAULT_SITE_NAME,
 } from "@/lib/site-defaults";
 import type { PaginatedResult } from "@/lib/db/types";
-import type { PostWithTags, SiteSettings } from "@/lib/types";
+import type { PostSummary, SiteSettings } from "@/lib/types";
 
 interface PublicPostIndexProps {
-  result: PaginatedResult<PostWithTags>;
+  result: PaginatedResult<PostSummary>;
   settings: SiteSettings | null;
 }
 

@@ -1,12 +1,21 @@
-import { initializeSupabase, requireEnv } from "./bootstrap-core.mjs";
+import {
+  initializeSupabase,
+  inspectSupabaseMigrations,
+  upgradeSupabase,
+  requireEnv,
+} from "./bootstrap-core.mjs";
 
 async function main(args) {
   const explicitApply = args.length === 1 && args[0] === "--apply";
+  const mode =
+    args.length === 1 && ["--upgrade", "--status", "--check"].includes(args[0])
+      ? args[0]
+      : null;
   const baselineThrough =
     args.length === 2 && args[0] === "--baseline-through" ? args[1] : null;
-  if (args.length && !explicitApply && !baselineThrough) {
+  if (args.length && !explicitApply && !baselineThrough && !mode) {
     throw new Error(
-      "Usage: bootstrap-vercel.mjs [--apply | --baseline-through <last-applied-filename>]",
+      "Usage: bootstrap-vercel.mjs [--apply | --upgrade | --status | --check | --baseline-through <last-applied-filename>]",
     );
   }
   if (!args.length) {
@@ -35,13 +44,23 @@ async function main(args) {
       requireEnv("SUPABASE_SERVICE_ROLE_KEY");
   }
 
-  await initializeSupabase(process.env, baselineThrough || "");
+  if (mode === "--status" || mode === "--check") {
+    const status = await inspectSupabaseMigrations(process.env);
+    console.log(JSON.stringify(status, null, 2));
+    if (mode === "--check" && status.state !== "current") process.exitCode = 2;
+  } else if (mode === "--upgrade") {
+    console.log(JSON.stringify(await upgradeSupabase(process.env), null, 2));
+  } else await initializeSupabase(process.env, baselineThrough || "");
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(
-    "[bootstrap] Failed:",
-    error instanceof Error ? error.message : String(error),
-  );
+  const message =
+    error instanceof Error &&
+    /^(Usage:|Missing required environment variable:|Another QuietPress|Migration |Unknown migration|Unknown recorded migration|Cannot baseline|Cannot upgrade|Existing QuietPress|ADMIN_EMAIL |Set INITIAL_ADMIN_PASSWORD)/.test(
+      error.message,
+    )
+      ? error.message
+      : "Database setup or inspection failed. Check the selected target, permissions and migration history.";
+  console.error("[bootstrap] Failed:", message);
   process.exitCode = 1;
 });

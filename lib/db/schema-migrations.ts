@@ -1,10 +1,130 @@
 import type { D1Executor, D1Statement } from "./d1/transport";
 import type { SqlDialect } from "./d1/dialect";
+import { postWriteSchema } from "./d1/post-write-schema";
+import { importReceiptSchema } from "./d1/import-receipt-schema";
 
 const ledger = "quietpress_schema_migrations";
 interface Migration {
   name: string;
   statements: readonly string[];
+}
+
+function applicationMigrations(
+  baseline: readonly string[],
+  dialect: SqlDialect,
+): Migration[] {
+  return [
+    { name: "core", statements: baseline },
+    {
+      name: "management_indexes",
+      statements: [
+        "CREATE INDEX IF NOT EXISTS posts_status_updated ON posts(status,updated_at DESC)",
+        "CREATE INDEX IF NOT EXISTS mcp_audit_created ON mcp_oauth_audit_logs(created_at DESC)",
+      ],
+    },
+    { name: "post_write_protocol", statements: postWriteSchema(dialect) },
+    { name: "import_receipts", statements: importReceiptSchema(dialect) },
+  ];
+}
+
+async function verifyAppliedStructure(
+  db: D1Executor,
+  dialect: SqlDialect,
+  baseline: readonly string[],
+  version: number,
+) {
+  if (!version) return;
+  const checks = baseline.filter(
+    (sql) => sql.startsWith("SELECT ") && sql.endsWith("WHERE FALSE"),
+  );
+  if (version >= 3)
+    checks.push(
+      "SELECT content_version FROM posts WHERE FALSE",
+      "SELECT editor_id,request_id,request_hash,post_id,attempt_token,state,result_version,result_slug,created_at FROM post_write_operations WHERE FALSE",
+    );
+  if (version >= 4)
+    checks.push(
+      "SELECT editor_id,operation_id,request_hash,attempt_id,state,media_result,media_provider,settings_imported,tags_created,tags_reused,tags_updated,posts_created,posts_overwritten,posts_skipped,posts_duplicated,created_at FROM import_operations WHERE FALSE",
+    );
+  try {
+    if (checks.length) await db.batch(checks.map((sql) => ({ sql })));
+    const requiredIndexes =
+      version >= 2 ? ["posts_status_updated", "mcp_audit_created"] : [];
+    const requiredTriggers =
+      version >= 3
+        ? dialect === "postgres"
+          ? ["posts_content_version", "post_tags_content_version"]
+          : [
+              "posts_initial_version",
+              "posts_content_version",
+              "post_tags_version_insert",
+              "post_tags_version_update",
+              "post_tags_version_delete",
+            ]
+        : [];
+    if (requiredIndexes.length || requiredTriggers.length) {
+      const rows =
+        dialect === "postgres"
+          ? await db.query(
+              "SELECT indexname AS name FROM pg_indexes WHERE schemaname='quietpress' UNION ALL SELECT t.tgname AS name FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='quietpress' AND NOT t.tgisinternal",
+            )
+          : await db.query(
+              "SELECT name FROM sqlite_master WHERE type IN ('index','trigger')",
+            );
+      const present = new Set(rows.map((row) => row.name));
+      if (
+        [...requiredIndexes, ...requiredTriggers].some(
+          (name) => !present.has(name),
+        )
+      )
+        throw new Error("Required schema object missing");
+    }
+  } catch (cause) {
+    throw new Error(
+      "数据库现有结构与已记录版本不一致，升级已停止；请恢复缺失的表、列、索引或触发器。",
+      { cause },
+    );
+  }
+}
+
+export async function inspectApplicationSchema(
+  db: D1Executor,
+  dialect: SqlDialect,
+  baseline: readonly string[],
+) {
+  const migrations = applicationMigrations(baseline, dialect);
+  const version = await currentVersion(db, dialect, migrations);
+  const rows =
+    dialect === "postgres"
+      ? await db.query(
+          "SELECT to_regclass('quietpress.posts') IS NOT NULL AS present",
+        )
+      : await db.query(
+          "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='posts'",
+        );
+  const schemaExists = Boolean(rows[0]?.present);
+  await verifyAppliedStructure(db, dialect, baseline, version);
+  return {
+    state: !schemaExists
+      ? "empty"
+      : !version
+        ? "untracked"
+        : version < migrations.length
+          ? "pending"
+          : "current",
+    schemaExists,
+    currentVersion: version,
+    latestVersion: migrations.length,
+    applied: migrations
+      .slice(0, version)
+      .map(({ name }, index) => ({ version: index + 1, name })),
+    pending: migrations
+      .slice(version)
+      .map(({ name }, index) => ({ version: version + index + 1, name })),
+    historyValidation: "version-and-name",
+    checksumValidation: "not-recorded",
+    structureValidation: version ? "verified" : "not-checked",
+  };
 }
 
 async function currentVersion(
@@ -45,17 +165,9 @@ export async function migrateApplicationSchema(
   baseline: readonly string[],
 ) {
   // Keep applied versions immutable. Put subsequent schema changes in a new entry.
-  const migrations: Migration[] = [
-    { name: "core", statements: baseline },
-    {
-      name: "management_indexes",
-      statements: [
-        "CREATE INDEX IF NOT EXISTS posts_status_updated ON posts(status,updated_at DESC)",
-        "CREATE INDEX IF NOT EXISTS mcp_audit_created ON mcp_oauth_audit_logs(created_at DESC)",
-      ],
-    },
-  ];
+  const migrations = applicationMigrations(baseline, dialect);
   let observed = await currentVersion(db, dialect, migrations);
+  await verifyAppliedStructure(db, dialect, baseline, observed);
   while (observed < migrations.length) {
     const statements: D1Statement[] = [];
     if (dialect === "postgres") {

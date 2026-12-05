@@ -10,9 +10,11 @@ import type { McpScope } from "@/lib/mcp/scopes";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { getStorageProvider } from "@/lib/storage/factory";
 import { openTestD1 } from "../helpers/d1";
+import { fetchRemoteImage } from "@/lib/remote-image";
 
 vi.mock("@/lib/db/service", () => ({ createServiceDataClient: vi.fn() }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
+vi.mock("@/lib/remote-image", () => ({ fetchRemoteImage: vi.fn() }));
 
 describe("MCP media on Supabase Storage", () => {
   afterEach(() => {
@@ -67,11 +69,13 @@ describe("MCP media on Supabase Storage", () => {
         .png()
         .toBuffer();
       let uploads = 0;
+      vi.mocked(fetchRemoteImage).mockResolvedValue({
+        buffer: png,
+        contentType: "image/png",
+      });
       const fetchMedia = vi.fn(
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
-          if (request.url === inputUrl)
-            return new Response(new Uint8Array(png));
           expect(request.url).toMatch(
             /^https:\/\/storage\.example\.test\/storage\/v1\/object\/blog-images\/mcp\//,
           );
@@ -110,6 +114,7 @@ describe("MCP media on Supabase Storage", () => {
       const denied = await upload(await token(["posts:read"]));
       expect((await denied.json()).error).toBeDefined();
       expect(fetchMedia).not.toHaveBeenCalled();
+      expect(fetchRemoteImage).not.toHaveBeenCalled();
       const allowed = await upload(await token(["media:write"]));
       const result = await allowed.json();
       expect(result.error).toBeUndefined();
@@ -118,6 +123,7 @@ describe("MCP media on Supabase Storage", () => {
         originalUrl: inputUrl,
       });
       expect(uploads).toBe(1);
+      expect(fetchRemoteImage).toHaveBeenCalledWith(inputUrl, 10 * 1024 * 1024);
       expect(createSessionClient).not.toHaveBeenCalled();
       // Regular browser/admin callers still resolve the request's own session.
       await getStorageProvider("supabase");

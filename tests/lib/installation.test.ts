@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { getInstallationConfig } from "@/lib/install/config";
-import { install } from "@/lib/install/setup";
+import { install, setupSchema } from "@/lib/install/setup";
 import { authenticateSqlOwner } from "@/lib/auth/owner";
 import { localExecutor } from "@/lib/db/d1/local";
 
@@ -19,6 +19,44 @@ const form = {
   siteName: "初次安装",
   setupKey: key,
 };
+
+describe("installation address validation", () => {
+  const postgres = {
+    ...form,
+    provider: "postgres",
+    connectionString: "postgres://localhost/blog",
+  };
+  const supabase = {
+    ...form,
+    provider: "supabase",
+    url: "https://project.example.test",
+    anonKey: "public",
+    serviceKey: "private",
+    databaseUrl: "postgresql://localhost/blog",
+  };
+
+  it.each([
+    [form, "siteUrl", "ftp://blog.example.test"],
+    [postgres, "connectionString", "postgres://localhost:bad/blog"],
+    [supabase, "databaseUrl", "https://db.example.test/blog"],
+    [supabase, "url", "not a URL"],
+  ] as const)("reports the invalid field in case %#", (input, field, value) => {
+    const result = setupSchema.safeParse({ ...input, [field]: value });
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([[field]]);
+  });
+
+  it.each([
+    "PostGreSQL://owner:p%40%2F@[::1]:5432/blog?sslmode=require",
+    "postgres:///blog?host=/var/run/postgresql",
+  ])(
+    "accepts supported PostgreSQL connection formats in case %#",
+    (connectionString) => {
+      expect(
+        setupSchema.safeParse({ ...postgres, connectionString }).success,
+      ).toBe(true);
+    },
+  );
+});
 
 describe("first installation", () => {
   beforeEach(async () => {

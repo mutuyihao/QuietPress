@@ -3,8 +3,17 @@ import type {
   StoredFile,
   UploadResult,
   UploadValidationOptions,
+  StoragePageOptions,
+  StorageFilePage,
 } from "./types";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  isSafeMediaPath,
+  readDirectoryPage,
+  type DirectoryEntry,
+} from "./pagination";
+import { readLimitedStream, validateReadLimit } from "./read-limited";
+import { invalidateStorageUsage } from "./usage-cache";
 
 const BUCKET_NAME = "blog-images";
 const ALLOWED_MIME = ["image/jpeg", "image/png", "image/webp", "image/gif"];
@@ -37,7 +46,10 @@ function toNullableNumber(
 export class SupabaseStorage implements StorageProvider {
   readonly name = "supabase";
 
-  constructor(private supabase: SupabaseClient) {}
+  constructor(
+    private supabase: SupabaseClient,
+    readonly usageCacheKey?: string,
+  ) {}
 
   validate(
     file: { type: string; size: number },
@@ -65,6 +77,7 @@ export class SupabaseStorage implements StorageProvider {
       .upload(filePath, file, { contentType, upsert: false });
 
     if (error) throw new Error(`Supabase upload failed: ${error.message}`);
+    invalidateStorageUsage(this);
 
     return {
       url: this.getPublicUrl(filePath),
@@ -77,11 +90,61 @@ export class SupabaseStorage implements StorageProvider {
       .from(BUCKET_NAME)
       .remove([path]);
     if (error) throw new Error(`Supabase delete failed: ${error.message}`);
+    invalidateStorageUsage(this);
   }
 
   getPublicUrl(path: string): string {
     const { data } = this.supabase.storage.from(BUCKET_NAME).getPublicUrl(path);
     return data.publicUrl;
+  }
+
+  async readFile(path: string, maxBytes: number): Promise<Buffer> {
+    validateReadLimit(maxBytes);
+    if (!isSafeMediaPath(path)) throw new Error("无效的媒体路径。");
+    const { data, error } = await this.supabase.storage
+      .from(BUCKET_NAME)
+      .download(path, {}, { signal: AbortSignal.timeout(30_000) })
+      .asStream();
+    if (error || !data) throw new Error("Supabase media download failed");
+    return readLimitedStream(
+      data as unknown as AsyncIterable<Uint8Array>,
+      maxBytes,
+    );
+  }
+
+  async listFilesPage(options: StoragePageOptions): Promise<StorageFilePage> {
+    return readDirectoryPage(
+      this.usageCacheKey || "supabase",
+      options,
+      async (prefix, offset, limit) => {
+        const { data, error } = await this.supabase.storage
+          .from(BUCKET_NAME)
+          .list(prefix, {
+            limit,
+            offset,
+            sortBy: { column: "name", order: "asc" },
+          });
+        if (error)
+          throw new Error(`Supabase media page failed: ${error.message}`);
+        return (data || []).map((item): DirectoryEntry => {
+          const path = prefix ? `${prefix}/${item.name}` : item.name;
+          if (!isSafeMediaPath(path)) return { skip: true };
+          if (!item.id) return { directory: path };
+          const size = Number(item.metadata?.size);
+          return {
+            path,
+            url: this.getPublicUrl(path),
+            name: item.name,
+            size: Number.isFinite(size) && size >= 0 ? size : null,
+            contentType:
+              typeof item.metadata?.mimetype === "string"
+                ? item.metadata.mimetype
+                : inferContentType(path),
+            lastModified: item.updated_at || item.created_at || null,
+          };
+        });
+      },
+    );
   }
 
   async getUsage(): Promise<{

@@ -8,7 +8,12 @@ import type {
   StorageProvider,
   StoredFile,
   UploadValidationOptions,
+  StoragePageOptions,
+  StorageFilePage,
 } from "./types";
+import { readDirectoryPage, type DirectoryEntry } from "./pagination";
+import { readLimitedStream, validateReadLimit } from "./read-limited";
+import { invalidateStorageUsage } from "./usage-cache";
 
 const mimeByExtension: Record<string, string> = {
   jpg: "image/jpeg",
@@ -48,6 +53,7 @@ export class LocalStorage implements StorageProvider {
     "media",
   );
   private readonly siteUrl = getDefaultSiteUrl();
+  readonly usageCacheKey = "local:" + this.root;
 
   private async directory(parts: string[], create: boolean) {
     if (create)
@@ -115,10 +121,12 @@ export class LocalStorage implements StorageProvider {
         await unlink(temp);
       }
     }
+    invalidateStorageUsage(this);
     return { path, url };
   }
 
-  async read(path: string) {
+  async read(path: string, maxBytes?: number) {
+    if (maxBytes !== undefined) validateReadLimit(maxBytes);
     const parts = safeSegments(path);
     const filename = parts.pop()!;
     const contentType = mimeFor(filename);
@@ -132,11 +140,25 @@ export class LocalStorage implements StorageProvider {
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
-      if (!(await handle.stat()).isFile()) throw new Error("无效的媒体文件。");
-      return { bytes: await handle.readFile(), contentType };
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw new Error("无效的媒体文件。");
+      if (maxBytes !== undefined && stat.size > maxBytes)
+        throw new Error("文件超过读取大小限额。");
+      const bytes =
+        maxBytes === undefined
+          ? await handle.readFile()
+          : await readLimitedStream(
+              handle.createReadStream({ autoClose: false }),
+              maxBytes,
+            );
+      return { bytes, contentType };
     } finally {
       await handle.close();
     }
+  }
+
+  async readFile(path: string, maxBytes: number): Promise<Buffer> {
+    return (await this.read(path, maxBytes)).bytes;
   }
 
   async delete(path: string) {
@@ -152,6 +174,64 @@ export class LocalStorage implements StorageProvider {
     } catch (error) {
       if (!notFound(error)) throw error;
     }
+    invalidateStorageUsage(this);
+  }
+
+  async listFilesPage(options: StoragePageOptions): Promise<StorageFilePage> {
+    return readDirectoryPage(
+      this.usageCacheKey,
+      options,
+      async (prefix, offset, limit) => {
+        const parts = prefix ? safeSegments(prefix) : [];
+        let dir: string;
+        try {
+          dir = await this.directory(parts, false);
+        } catch (error) {
+          if (notFound(error)) return [];
+          throw error;
+        }
+        const entries = (
+          await readdir(/* turbopackIgnore: true */ dir, {
+            withFileTypes: true,
+          })
+        )
+          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+          .slice(offset, offset + limit);
+        return Promise.all(
+          entries.map(async (entry): Promise<DirectoryEntry> => {
+            const path = [...parts, entry.name].join("/");
+            try {
+              safeSegments(path);
+            } catch {
+              return { skip: true };
+            }
+            if (entry.isDirectory()) return { directory: path };
+            const contentType = mimeFor(entry.name);
+            if (!entry.isFile() || !contentType) return { skip: true };
+            try {
+              const stat = await lstat(
+                /* turbopackIgnore: true */ join(
+                  /* turbopackIgnore: true */ dir,
+                  entry.name,
+                ),
+              );
+              if (!stat.isFile()) return { skip: true };
+              return {
+                path,
+                url: this.getPublicUrl(path),
+                name: entry.name,
+                size: stat.size,
+                contentType,
+                lastModified: stat.mtime.toISOString(),
+              };
+            } catch (error) {
+              if (notFound(error)) return { skip: true };
+              throw error;
+            }
+          }),
+        );
+      },
+    );
   }
 
   async listFiles(): Promise<StoredFile[]> {

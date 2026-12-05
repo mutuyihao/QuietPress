@@ -34,12 +34,14 @@ import {
   revalidateSettingsContent,
   revalidateTagContent,
 } from "@/lib/blog/revalidation";
-import type { PostStatus } from "@/lib/types";
+import type { PostStatus, PostWithTags } from "@/lib/types";
 import { logger } from "@/lib/logger";
+import { z } from "zod";
+import { PostWriteError } from "@/lib/post-write";
 
 type ActionResult<T extends object = Record<string, never>> =
   | ({ success: true } & T)
-  | { success: false; error: string };
+  | { success: false; error: string; code?: string };
 type ActionFailure = Extract<ActionResult, { success: false }>;
 
 async function getAdminRepos() {
@@ -51,6 +53,7 @@ function validationError(errors: { message: string }[]): ActionFailure {
   return {
     success: false,
     error: errors.map((error) => error.message).join("；"),
+    code: "VALIDATION_ERROR",
   };
 }
 
@@ -66,6 +69,9 @@ async function runAction<T extends object>(
   try {
     return await operation();
   } catch (error) {
+    if (error instanceof PostWriteError) {
+      return { success: false, error: error.message, code: error.code };
+    }
     logger.error("server action failed", {
       actionMessage: fallback,
       err: error,
@@ -94,6 +100,13 @@ async function auditAdminAction(
 export async function createPost(formData: FormData) {
   return runAction(async () => {
     const { supabase, repos, userId } = await getAdminRepos();
+    const request = z.string().uuid().safeParse(formData.get("request_id"));
+    if (!request.success)
+      return {
+        success: false,
+        error: "缺少有效的保存请求标识，请刷新编辑器后重试。",
+        code: "INVALID_REQUEST",
+      };
 
     const raw = {
       title: formData.get("title") as string,
@@ -128,42 +141,69 @@ export async function createPost(formData: FormData) {
     const published_at =
       status === "published" ? new Date().toISOString() : null;
 
-    const { id: postId } = await repos.posts.create({
-      title,
-      slug,
-      excerpt: excerpt || null,
-      contentMarkdown: content_markdown,
-      coverImageUrl: cover_image_url || null,
-      status,
-      seoTitle: seo_title || null,
-      seoDescription: seo_description || null,
-      canonicalUrl: canonical_url || null,
-      noindex,
-      readingTimeMinutes: reading_time_minutes,
-      publishedAt: published_at,
-      authorId: userId,
-      tagIds,
-    });
+    const saved = await repos.posts.create(
+      {
+        title,
+        slug,
+        excerpt: excerpt || null,
+        contentMarkdown: content_markdown,
+        coverImageUrl: cover_image_url || null,
+        status,
+        seoTitle: seo_title || null,
+        seoDescription: seo_description || null,
+        canonicalUrl: canonical_url || null,
+        noindex,
+        readingTimeMinutes: reading_time_minutes,
+        publishedAt: published_at,
+        authorId: userId,
+        tagIds,
+      },
+      { requestId: request.data },
+    );
+    const postId = saved.id;
 
     await auditAdminAction(supabase, userId, "create", "post", postId, {
-      slug,
+      slug: saved.slug,
       status,
     });
-    revalidatePostContent(slug);
+    if (saved.replayed || status === "published")
+      revalidatePostVisibility([saved.slug]);
+    else revalidatePostContent(saved.slug);
 
-    return { success: true, postId };
+    return {
+      success: true,
+      postId,
+      contentVersion: saved.contentVersion,
+      slug: saved.slug,
+      replayed: saved.replayed,
+    };
   }, "创建文章失败");
 }
 
 export async function updatePost(postId: string, formData: FormData) {
   return runAction(async () => {
     const { supabase, repos, userId } = await getAdminRepos();
+    const request = z
+      .object({
+        requestId: z.string().uuid(),
+        expectedVersion: z.string().uuid(),
+      })
+      .safeParse({
+        requestId: formData.get("request_id"),
+        expectedVersion: formData.get("expected_version"),
+      });
+    if (!request.success)
+      return {
+        success: false,
+        error: "缺少有效的文章版本，请保留本地草稿并重新打开文章。",
+        code: "INVALID_REQUEST",
+      };
 
     const raw = {
       title: formData.get("title") as string,
       content_markdown: formData.get("content_markdown") as string,
       excerpt: formData.get("excerpt") as string,
-      status: formData.get("status") as PostStatus,
+      status: formData.get("status") ?? undefined,
       cover_image_url: formData.get("cover_image_url") as string,
       seo_title: formData.get("seo_title") as string,
       seo_description: formData.get("seo_description") as string,
@@ -188,13 +228,12 @@ export async function updatePost(postId: string, formData: FormData) {
       tags: tagIds,
     } = parsed.data;
     const existingPost = await repos.posts.getById(postId);
-    if (!existingPost) return { success: false, error: "Post not found" };
-
     const slug = await getUniquePostSlug(repos.posts, title, postId);
-    const slugChanged = slug !== existingPost.slug;
+    const previousSlug = existingPost?.slug;
+    const slugChanged = previousSlug !== undefined && slug !== previousSlug;
     const reading_time_minutes = calculateReadingTime(content_markdown);
 
-    await repos.posts.saveEdit(
+    const saved = await repos.posts.saveEdit(
       postId,
       {
         title,
@@ -211,17 +250,49 @@ export async function updatePost(postId: string, formData: FormData) {
       },
       userId,
       tagIds ?? [],
+      request.data,
     );
 
     await auditAdminAction(supabase, userId, "update", "post", postId, {
-      previousSlug: slugChanged ? existingPost.slug : undefined,
-      slug,
+      previousSlug: slugChanged ? previousSlug : undefined,
+      slug: saved.slug,
       status,
     });
-    revalidatePostContent(slug, existingPost.slug);
+    if (
+      slugChanged ||
+      saved.replayed ||
+      (status !== undefined && status !== existingPost?.status)
+    ) {
+      revalidatePostVisibility([
+        saved.slug,
+        ...(previousSlug ? [previousSlug] : []),
+      ]);
+    } else {
+      revalidatePostContent(saved.slug, previousSlug);
+    }
 
-    return { success: true };
+    return {
+      success: true,
+      postId: saved.id,
+      contentVersion: saved.contentVersion,
+      slug: saved.slug,
+      replayed: saved.replayed,
+    };
   }, "更新文章失败");
+}
+
+export async function readPostForConflict(postId: string) {
+  return runAction<{ post: PostWithTags }>(async () => {
+    const { repos } = await getAdminRepos();
+    const post = await repos.posts.getById(postId);
+    if (!post)
+      return {
+        success: false,
+        error: "文章已不存在，请保留本地草稿。",
+        code: "POST_NOT_FOUND",
+      };
+    return { success: true, post };
+  }, "无法获取最新文章，请保留本地草稿后重试。");
 }
 
 export async function deletePost(postId: string) {
@@ -232,7 +303,7 @@ export async function deletePost(postId: string) {
     await auditAdminAction(supabase, userId, "delete", "post", postId, {
       slug,
     });
-    revalidatePostContent(slug);
+    if (slug) revalidatePostVisibility([slug]);
 
     return { success: true };
   }, "删除文章失败");

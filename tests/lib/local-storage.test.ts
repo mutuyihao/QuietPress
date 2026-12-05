@@ -52,6 +52,10 @@ describe("self-hosted SQLite media", () => {
       objectCount: 1,
     });
     expect((await storage.listFiles!())[0].path).toBe("posts/图片.png");
+    expect(await storage.readFile!(uploaded.path, image.length)).toEqual(image);
+    await expect(
+      storage.readFile!(uploaded.path, image.length - 1),
+    ).rejects.toThrow(/限额/);
     await expect(
       storage.upload(image, "图片.png", "image/png"),
     ).rejects.toThrow();
@@ -81,6 +85,31 @@ describe("self-hosted SQLite media", () => {
     ).toBe("https://other.example/media/posts/a.png");
     await storage.delete(uploaded.path);
     expect((await read()).status).toBe(404);
+  });
+
+  it("browses a local media directory in bounded pages without losing files", async () => {
+    const storage = await getStorageProvider("local");
+    for (let index = 0; index < 7; index++)
+      await storage.upload(Buffer.alloc(12), `${index}.png`, "image/png");
+    const paths: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const result = await storage.listFilesPage!({
+        limit: 2,
+        cursor,
+        kind: "image",
+      });
+      expect(result.files.length).toBeLessThanOrEqual(2);
+      paths.push(...result.files.map((file) => file.path));
+      if (!result.nextCursor) break;
+      cursor = result.nextCursor;
+    }
+    expect(paths).toEqual(
+      Array.from({ length: 7 }, (_, index) => `posts/${index}.png`),
+    );
+    await expect(
+      storage.listFilesPage!({ limit: 2, cursor: "malformed" }),
+    ).rejects.toThrow(/分页/);
   });
 
   it("rejects invalid segments and directories outside the dedicated media tree", async () => {

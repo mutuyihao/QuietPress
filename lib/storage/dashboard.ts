@@ -12,6 +12,7 @@ import {
 import { getDefaultStorageQuota } from "./defaults";
 import type { StorageUsageOverview } from "./usage";
 import { formatStorageBytes, getStorageUsagePercent } from "./usage";
+import { getCachedStorageUsage } from "./usage-cache";
 
 const BYTES_PER_MB = 1024 * 1024;
 
@@ -47,7 +48,7 @@ export async function getStorageDashboard(
     try {
       const provider = await getStorageProvider(activeProvider);
       if (provider.getUsage) {
-        const usage = await provider.getUsage();
+        const usage = await getCachedStorageUsage(provider);
         usedBytes = usage.usedBytes;
         objectCount = usage.objectCount;
         bucketFileSizeLimitBytes = usage.bucketFileSizeLimitBytes ?? null;

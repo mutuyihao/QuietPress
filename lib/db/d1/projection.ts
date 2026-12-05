@@ -97,7 +97,10 @@ export function columnSql(
   dialect: QueryDialect,
 ): string {
   if (columnsFor(table, access).includes(name)) return `${alias}."${name}"`;
-  const path = name.split(".");
+  // PostgREST uses relation(column) to sort parent rows by a to-one relation.
+  // Keep the same identifier whitelist and to-one check as dotted filters.
+  const normalized = name.replace(/^([a-z_]+)\(([a-z_]+)\)$/, "$1.$2");
+  const path = normalized.split(".");
   if (path.length !== 2) throw new AccessDenied();
   const [next, key] = path;
   const relation = relationship(table, next);

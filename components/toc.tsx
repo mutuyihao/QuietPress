@@ -49,24 +49,6 @@ export function TOC({ headings }: TOCProps) {
     ? activeId
     : headings[0]?.id || "";
 
-  const handleScrollTo = (event: React.MouseEvent, id: string) => {
-    event.preventDefault();
-
-    const element = document.getElementById(id);
-    if (!element) return;
-
-    const offset = 90;
-    const bodyRect = document.body.getBoundingClientRect().top;
-    const elementRect = element.getBoundingClientRect().top;
-    const elementPosition = elementRect - bodyRect;
-
-    window.scrollTo({
-      top: elementPosition - offset,
-      behavior: "smooth",
-    });
-    setActiveId(id);
-  };
-
   return (
     <>
       <div className="xl:hidden block mb-10 border border-border/50 rounded-xl bg-card overflow-hidden transition-all duration-300">
@@ -104,7 +86,9 @@ export function TOC({ headings }: TOCProps) {
                 >
                   <a
                     href={`#${item.id}`}
-                    onClick={(event) => handleScrollTo(event, item.id)}
+                    aria-current={
+                      currentActiveId === item.id ? "location" : undefined
+                    }
                     className={cn(
                       "block py-0.5 hover:text-foreground transition-colors font-sans leading-relaxed",
                       currentActiveId === item.id
@@ -144,7 +128,9 @@ export function TOC({ headings }: TOCProps) {
                   )}
                   <a
                     href={`#${item.id}`}
-                    onClick={(event) => handleScrollTo(event, item.id)}
+                    aria-current={
+                      currentActiveId === item.id ? "location" : undefined
+                    }
                     className={cn(
                       "block hover:text-foreground transition-all duration-200 font-sans leading-relaxed",
                       currentActiveId === item.id

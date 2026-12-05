@@ -25,3 +25,5 @@ Thumbs.db
 # Private installer credentials and lock
 .quietpress/
 .quietpress-tools/
+test-results/
+playwright-report/

@@ -15,6 +15,9 @@ import {
 import { createRepositories } from "@/lib/db";
 import type { DataClient } from "@/lib/db/data-client";
 import { logAdminAction } from "@/lib/audit-log";
+import { verifyPostWriteContract } from "../helpers/post-write-contract";
+import { verifyImportReceiptContract } from "../helpers/import-receipt-contract";
+import { verifyPublicReadContract } from "../helpers/public-read-contract";
 
 const url = process.env.QUIETPRESS_TEST_POSTGRES_URL;
 // Only an explicitly provided isolated integration database participates.
@@ -99,7 +102,9 @@ describe.skipIf(!url)("native PostgreSQL contract", () => {
       id,
       tags: [{ id: tagId }],
     });
-    expect((await repos.posts.listByTag(prefix))[0]).toMatchObject({ id });
+    expect((await repos.posts.listByTag(prefix)).items[0]).toMatchObject({
+      id,
+    });
     expect(
       (await repos.posts.list(1, 10)).items.some((row) => row.id === id),
     ).toBe(true);
@@ -234,6 +239,16 @@ describe.skipIf(!url)("native PostgreSQL contract", () => {
     expect(await posts.updateStatus([id], "published")).toEqual([]);
     expect(await posts.deleteBatch([id, randomUUID()])).toEqual([{ id, slug }]);
     expect(await posts.deleteBatch([id])).toEqual([]);
+  });
+
+  it("enforces the shared optimistic write and durable retry contract", async () => {
+    await verifyPostWriteContract(db, owner, "postgres");
+  });
+  it("persists import counts and media with the transaction under concurrent retries", async () => {
+    await verifyImportReceiptContract(db, owner, "postgres");
+  });
+  it("ranks all related candidates and counts and paginates public tag relations", async () => {
+    await verifyPublicReadContract(db, reader);
   });
 
   it("imports v1 content atomically and handles a duplicate", async () => {

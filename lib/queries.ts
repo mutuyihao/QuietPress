@@ -10,6 +10,8 @@ import {
 import type {
   ArchivePost,
   PostWithTags,
+  PostSummary,
+  SitemapEntry,
   Tag,
   TagWithPostCount,
   SiteSettings,
@@ -26,11 +28,11 @@ const getPublicRepos = cache(async () => {
 });
 
 const getPublishedPostsCached = unstable_cache(
-  async (page = 1, pageSize = 10): Promise<PaginatedResult<PostWithTags>> => {
+  async (page = 1, pageSize = 10): Promise<PaginatedResult<PostSummary>> => {
     const { posts } = await getPublicRepos();
     return posts.list(page, pageSize);
   },
-  ["published-posts"],
+  ["published-posts", "summary-v1"],
   {
     tags: ["posts"],
     revalidate: POSTS_REVALIDATE_SECONDS,
@@ -59,6 +61,19 @@ export const getPublishedPostSlugs = cache(() =>
   getInstallationConfig() ? getPublishedPostSlugsCached() : Promise.resolve([]),
 );
 
+const getSitemapEntriesCached = unstable_cache(
+  async (): Promise<SitemapEntry[]> => {
+    const { posts } = await getPublicRepos();
+    return posts.listSitemap();
+  },
+  ["sitemap-post-entries", "v1"],
+  { tags: ["posts"], revalidate: POSTS_REVALIDATE_SECONDS },
+);
+
+export const getSitemapEntries = cache(() =>
+  getInstallationConfig() ? getSitemapEntriesCached() : Promise.resolve([]),
+);
+
 const getArchivePostsCached = unstable_cache(
   async (): Promise<ArchivePost[]> => {
     const { posts } = await getPublicRepos();
@@ -81,7 +96,7 @@ export const getPostBySlug = cache((slug: string) =>
       const { posts } = await getPublicRepos();
       return posts.getBySlug(slug);
     },
-    ["published-post-by-slug", slug],
+    ["published-post-by-slug", "canonical-tags-v2", slug],
     {
       tags: [getPostCacheTag(slug), POST_VISIBILITY_CACHE_TAG],
       revalidate: POSTS_REVALIDATE_SECONDS,
@@ -90,19 +105,35 @@ export const getPostBySlug = cache((slug: string) =>
 );
 
 const getPostsByTagCached = unstable_cache(
-  async (tagSlug: string): Promise<PostWithTags[]> => {
+  async (
+    tagSlug: string,
+    page = 1,
+    pageSize = 10,
+  ): Promise<PaginatedResult<PostSummary>> => {
     const { posts } = await getPublicRepos();
-    return posts.listByTag(tagSlug);
+    return posts.listByTag(tagSlug, page, pageSize);
   },
-  ["posts-by-tag"],
+  ["posts-by-tag-pages", "summary-v1", "public-read-v2"],
   {
     tags: ["posts", "tags"],
     revalidate: POSTS_REVALIDATE_SECONDS,
   },
 );
 
-export const getPostsByTag = cache((tagSlug: string) =>
-  getPostsByTagCached(tagSlug),
+export const getPostsByTag = cache((tagSlug: string, page = 1, pageSize = 10) =>
+  getPostsByTagCached(tagSlug, page, pageSize),
+);
+
+const getRecentPostsByTagCached = unstable_cache(
+  async (tagSlug: string): Promise<PostSummary[]> => {
+    const { posts } = await getPublicRepos();
+    return (await posts.listByTag(tagSlug, 1, 20)).items;
+  },
+  ["recent-posts-by-tag", "summary-v1", "public-read-v2"],
+  { tags: ["posts", "tags"], revalidate: POSTS_REVALIDATE_SECONDS },
+);
+export const getRecentPostsByTag = cache((tagSlug: string) =>
+  getRecentPostsByTagCached(tagSlug),
 );
 
 const getAllTagsCached = unstable_cache(
@@ -126,7 +157,7 @@ const getTagsWithPostCountsCached = unstable_cache(
     const { tags } = await getPublicRepos();
     return tags.listWithPostCounts();
   },
-  ["tags-with-post-counts"],
+  ["tags-with-post-counts", "public-read-v2"],
   {
     tags: ["posts", "tags"],
     revalidate: POSTS_REVALIDATE_SECONDS,

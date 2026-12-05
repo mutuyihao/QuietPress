@@ -10,9 +10,10 @@ export class SupabaseSettingsRepository implements SettingsRepository {
       .from("site_settings")
       .select("*")
       .eq("id", "main")
-      .single();
+      .maybeSingle();
 
-    if (error || !settings) return null;
+    if (error) throw new Error(error.message);
+    if (!settings) return null;
     return settings;
   }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatDate } from "@/lib/blog-utils";
 import { readApiJson } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
@@ -23,12 +23,56 @@ interface CommentSectionProps {
   readOnly: boolean;
 }
 
+type ComposerState = "closed" | "editing" | "submitted";
+
+function useCommentComposer() {
+  const [state, setState] = useState<ComposerState>("closed");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  function close(next: "closed" | "submitted", returnFocus: boolean) {
+    setState(next);
+    if (returnFocus) {
+      requestAnimationFrame(() =>
+        triggerRef.current?.focus({ preventScroll: true }),
+      );
+    }
+  }
+
+  return {
+    state,
+    triggerRef,
+    open: () => setState("editing"),
+    cancel: () => close("closed", true),
+    submitted: (returnFocus: boolean) => close("submitted", returnFocus),
+  };
+}
+
+function CommentReceipt({
+  state,
+  reply = false,
+}: {
+  state: ComposerState;
+  reply?: boolean;
+}) {
+  if (state === "closed") return null;
+  return (
+    <p
+      role="status"
+      className="my-3 text-sm text-emerald-600 empty:m-0 dark:text-emerald-400"
+    >
+      {state === "submitted" &&
+        (reply
+          ? "回复已提交，等待审核后显示。"
+          : "评论已提交，等待审核后显示。")}
+    </p>
+  );
+}
+
 export function CommentSection({ postId, readOnly }: CommentSectionProps) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const { state, triggerRef, open, cancel, submitted } = useCommentComposer();
 
   useEffect(() => {
     let cancelled = false;
@@ -53,14 +97,6 @@ export function CommentSection({ postId, readOnly }: CommentSectionProps) {
     };
   }, [postId]);
 
-  if (error) {
-    return (
-      <section className="mt-16 pt-10 border-t border-border/40">
-        <p className="text-sm text-muted-foreground">{error}</p>
-      </section>
-    );
-  }
-
   return (
     <section className="mt-16 pt-10 border-t border-border/40">
       <div className="flex items-center justify-between mb-8">
@@ -73,31 +109,26 @@ export function CommentSection({ postId, readOnly }: CommentSectionProps) {
             </span>
           )}
         </h2>
-        {!readOnly && !showForm && (
-          <Button variant="outline" size="sm" onClick={() => setShowForm(true)}>
+        {!readOnly && state !== "editing" && (
+          <Button ref={triggerRef} variant="outline" size="sm" onClick={open}>
             写评论
           </Button>
         )}
       </div>
 
-      {!readOnly && showForm && (
+      {!readOnly && state === "editing" && (
         <CommentForm
           postId={postId}
-          onSubmitted={() => {
-            setSubmitted(true);
-            setShowForm(false);
-          }}
-          onCancel={() => setShowForm(false)}
+          onSubmitted={submitted}
+          onCancel={cancel}
         />
       )}
 
-      {submitted && (
-        <p className="text-sm text-emerald-600 dark:text-emerald-400 mb-4 animate-fade-in">
-          评论已提交，等待审核后显示。
-        </p>
-      )}
+      {!readOnly && <CommentReceipt state={state} />}
 
-      {loading ? (
+      {error ? (
+        <p className="text-sm text-muted-foreground">{error}</p>
+      ) : loading ? (
         <div className="space-y-4">
           {[1, 2].map((i) => (
             <div key={i} className="animate-pulse space-y-2">
@@ -109,7 +140,7 @@ export function CommentSection({ postId, readOnly }: CommentSectionProps) {
         </div>
       ) : comments.length === 0 ? (
         <p className="text-sm text-muted-foreground py-8 text-center">
-          {readOnly ? "暂无评论。" : "暂无评论，来抢个沙发吧。"}
+          暂无公开评论。
         </p>
       ) : (
         <div className="space-y-6">
@@ -138,7 +169,7 @@ function CommentItem({
   readOnly: boolean;
   depth?: number;
 }) {
-  const [showReply, setShowReply] = useState(false);
+  const { state, triggerRef, open, cancel, submitted } = useCommentComposer();
   const [collapsed, setCollapsed] = useState(false);
 
   return (
@@ -156,10 +187,11 @@ function CommentItem({
           {comment.content}
         </p>
         <div className="flex items-center gap-3">
-          {!readOnly && (
+          {!readOnly && state !== "editing" && (
             <button
+              ref={triggerRef}
               type="button"
-              onClick={() => setShowReply(!showReply)}
+              onClick={open}
               className="text-[11px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1"
             >
               <Reply className="h-3 w-3" />
@@ -170,6 +202,7 @@ function CommentItem({
             <button
               type="button"
               onClick={() => setCollapsed(!collapsed)}
+              aria-expanded={!collapsed}
               className="text-[11px] text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1"
             >
               {collapsed ? (
@@ -183,28 +216,33 @@ function CommentItem({
         </div>
       </div>
 
-      {!readOnly && showReply && (
+      {!readOnly && state === "editing" && (
         <div className="mt-3">
           <CommentForm
             postId={postId}
             parentId={comment.id}
-            onSubmitted={() => setShowReply(false)}
-            onCancel={() => setShowReply(false)}
+            onSubmitted={submitted}
+            onCancel={cancel}
           />
         </div>
       )}
 
-      {!collapsed &&
-        comment.children.map((child) => (
-          <div key={child.id} className="mt-3">
-            <CommentItem
-              comment={child}
-              postId={postId}
-              readOnly={readOnly}
-              depth={depth + 1}
-            />
-          </div>
-        ))}
+      {!readOnly && <CommentReceipt state={state} reply />}
+
+      {comment.children.length > 0 && (
+        <div hidden={collapsed}>
+          {comment.children.map((child) => (
+            <div key={child.id} className="mt-3">
+              <CommentItem
+                comment={child}
+                postId={postId}
+                readOnly={readOnly}
+                depth={depth + 1}
+              />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -217,39 +255,44 @@ function CommentForm({
 }: {
   postId: string;
   parentId?: string;
-  onSubmitted: () => void;
+  onSubmitted: (returnFocus: boolean) => void;
   onCancel: () => void;
 }) {
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setIsPending] = useState(false);
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!content.trim()) return;
+    if (isPending || !content.trim()) return;
 
+    const form = e.currentTarget;
+    setIsPending(true);
     setError(null);
-    startTransition(async () => {
-      try {
-        const res = await fetch("/api/comments", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            postId,
-            parentId: parentId || null,
-            authorName: name.trim() || "Anonymous",
-            content: content.trim(),
-          }),
-        });
-        await readApiJson<{ accepted: boolean }>(res);
-        onSubmitted();
-      } catch (error) {
-        setError(
-          error instanceof Error ? error.message : "提交失败，请稍后重试",
-        );
-      }
-    });
+    try {
+      const res = await fetch("/api/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          postId,
+          parentId: parentId || null,
+          authorName: name.trim() || "Anonymous",
+          content: content.trim(),
+        }),
+      });
+      const receipt = await readApiJson<{ accepted: boolean } | null>(res);
+      if (receipt?.accepted !== true)
+        throw new Error("未收到提交确认，请稍后再试。");
+      onSubmitted(
+        form.contains(document.activeElement) ||
+          document.activeElement === document.body,
+      );
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "提交失败，请稍后重试");
+    } finally {
+      setIsPending(false);
+    }
   };
 
   return (
@@ -258,6 +301,7 @@ function CommentForm({
       className="space-y-3 bg-muted/30 border border-border/40 rounded-lg p-4 animate-fade-in"
     >
       <Input
+        readOnly={isPending}
         value={name}
         onChange={(e) => setName(e.target.value)}
         placeholder="你的名字（选填）"
@@ -266,6 +310,8 @@ function CommentForm({
         maxLength={50}
       />
       <Textarea
+        autoFocus
+        readOnly={isPending}
         value={content}
         onChange={(e) => setContent(e.target.value)}
         placeholder="写下你的评论..."
@@ -275,12 +321,22 @@ function CommentForm({
         maxLength={5000}
         required
       />
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       <div className="flex items-center gap-2">
         <Button type="submit" size="sm" disabled={isPending || !content.trim()}>
           {isPending ? "提交中..." : parentId ? "回复" : "发表评论"}
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={isPending}
+          onClick={onCancel}
+        >
           取消
         </Button>
       </div>

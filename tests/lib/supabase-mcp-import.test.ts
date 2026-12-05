@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServiceDataClient } from "@/lib/db/service";
 import { callMcpTool, type McpHandlerContext } from "@/lib/mcp/tools";
+import { migrationOperationId } from "@/lib/migration/operation-id";
 
 vi.mock("@/lib/blog/revalidation", () => ({ revalidateAllContent: vi.fn() }));
 describe("MCP Supabase migration import", () => {
@@ -26,11 +27,23 @@ describe("MCP Supabase migration import", () => {
       "fetch",
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const req = new Request(input, init);
+        const body = await req.json();
+        const path = new URL(req.url).pathname;
         requests.push({
-          path: new URL(req.url).pathname,
-          body: await req.json(),
+          path,
+          body,
         });
-        return Response.json({ posts: 0, tags: 0 });
+        if (path.endsWith("/quietpress_import_receipt"))
+          return Response.json(null);
+        return Response.json({
+          operationId: body.operation_id,
+          attemptId: body.attempt_id,
+          replayed: false,
+          result: {
+            database: { posts_created: 0, tags_created: 0 },
+            media: body.media_result,
+          },
+        });
       },
     );
     const context: McpHandlerContext = {
@@ -70,9 +83,17 @@ describe("MCP Supabase migration import", () => {
     await callMcpTool(context, "blog.import_package", args);
     expect(requests).toMatchObject([
       {
-        path: "/rest/v1/rpc/import_quietpress_export_v1_as_admin",
+        path: "/rest/v1/rpc/quietpress_import_receipt",
         body: {
-          actor_id: userId,
+          editor_id: userId,
+          operation_id: migrationOperationId(userId, args.idempotency_key),
+        },
+      },
+      {
+        path: "/rest/v1/rpc/quietpress_import_v2",
+        body: {
+          editor_id: userId,
+          operation_id: migrationOperationId(userId, args.idempotency_key),
           payload: args.package,
           import_settings: false,
         },

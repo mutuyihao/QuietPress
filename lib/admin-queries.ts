@@ -1,14 +1,14 @@
 import { requireAdmin } from "@/lib/admin-auth";
 import { createRepositories } from "@/lib/db";
-import type { PostWithTags, Tag, SiteSettings } from "@/lib/types";
-import type { PaginatedResult } from "@/lib/db/types";
+import type { PostWithTags, PostSummary, Tag, SiteSettings } from "@/lib/types";
+import type { AdminPostFilters, AdminPostPage } from "@/lib/db/types";
 
 export interface AdminPostSummary {
   totalPosts: number;
   totalViews: number;
   draftsCount: number;
   totalTags: number;
-  topPosts: Pick<PostWithTags, "id" | "title" | "slug" | "views_count">[];
+  topPosts: Pick<PostSummary, "id" | "title" | "slug" | "views_count">[];
 }
 
 interface AdminPostSummaryRpc {
@@ -27,46 +27,58 @@ async function getAdminRepos() {
 export async function getAllPostsAdmin(
   page = 1,
   pageSize = 50,
-): Promise<PaginatedResult<PostWithTags>> {
+  filters: AdminPostFilters = {},
+): Promise<AdminPostPage> {
   const { posts } = await getAdminRepos();
-  return posts.listAdmin(page, pageSize);
+  return posts.listAdmin(page, pageSize, filters);
 }
 
 export async function getAdminPostSummary(): Promise<AdminPostSummary> {
   const { supabase } = await requireAdmin();
   const { data, error } = await supabase.rpc("get_admin_post_summary");
 
-  if (!error && data && typeof data === "object") {
-    const summary = data as AdminPostSummaryRpc;
+  if (error) throw new Error(error.message);
+  const summary = data as AdminPostSummaryRpc | null;
+  if (
+    !summary ||
+    ![
+      summary.totalPosts,
+      summary.totalViews,
+      summary.draftsCount,
+      summary.totalTags,
+    ].every(
+      (value) =>
+        typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+    ) ||
+    !Array.isArray(summary.topPosts)
+  )
+    throw new Error("Invalid admin post summary response");
+  const topPosts = summary.topPosts.map((value: unknown) => {
+    if (!value || typeof value !== "object")
+      throw new Error("Invalid admin post summary response");
+    const post = value as Record<string, unknown>;
+    if (
+      typeof post.id !== "string" ||
+      typeof post.title !== "string" ||
+      typeof post.slug !== "string" ||
+      typeof post.views_count !== "number" ||
+      !Number.isSafeInteger(post.views_count) ||
+      post.views_count < 0
+    )
+      throw new Error("Invalid admin post summary response");
+    // SQLite rows have null prototypes; client component props must be plain objects.
     return {
-      totalPosts: Number(summary.totalPosts ?? 0),
-      totalViews: Number(summary.totalViews ?? 0),
-      draftsCount: Number(summary.draftsCount ?? 0),
-      totalTags: Number(summary.totalTags ?? 0),
-      topPosts: Array.isArray(summary.topPosts)
-        ? (summary.topPosts as AdminPostSummary["topPosts"])
-        : [],
+      id: post.id,
+      title: post.title,
+      slug: post.slug,
+      views_count: post.views_count,
     };
-  }
-
-  const { posts, tags } = await getAdminRepos();
-  const [postResult, allTags] = await Promise.all([
-    posts.listAdmin(1, 100),
-    tags.list(),
-  ]);
-  const topPosts = [...postResult.items]
-    .sort((a, b) => (b.views_count || 0) - (a.views_count || 0))
-    .slice(0, 3);
-
+  });
   return {
-    totalPosts: postResult.total,
-    totalViews: postResult.items.reduce(
-      (sum, post) => sum + (post.views_count || 0),
-      0,
-    ),
-    draftsCount: postResult.items.filter((post) => post.status === "draft")
-      .length,
-    totalTags: allTags.length,
+    totalPosts: summary.totalPosts as number,
+    totalViews: summary.totalViews as number,
+    draftsCount: summary.draftsCount as number,
+    totalTags: summary.totalTags as number,
     topPosts,
   };
 }

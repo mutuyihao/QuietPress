@@ -1,11 +1,19 @@
 import type {
   ArchivePost,
   PostWithTags,
+  PostSummary,
+  SearchPostResult,
+  SitemapEntry,
   Tag,
   TagWithPostCount,
   SiteSettings,
   PostStatus,
 } from "@/lib/types";
+import type {
+  CreatePostWriteOptions,
+  PostWriteResult,
+  UpdatePostWriteOptions,
+} from "@/lib/post-write";
 
 export interface CreatePostInput {
   title: string;
@@ -36,6 +44,7 @@ export interface UpdatePostInput {
   canonicalUrl?: string | null;
   noindex?: boolean;
   readingTimeMinutes?: number;
+  publishedAt?: string | null;
 }
 
 export interface PaginatedResult<T> {
@@ -46,40 +55,62 @@ export interface PaginatedResult<T> {
   totalPages: number;
 }
 
+export interface AdminPostFilters {
+  query?: string;
+  status?: PostStatus | "all";
+}
+
+export interface AdminPostPage extends PaginatedResult<PostSummary> {
+  /** Counts match the search query across all pages, before the status filter. */
+  statusCounts: Record<PostStatus | "all", number>;
+}
+
 export type SiteSettingsUpdateInput = Partial<Omit<SiteSettings, "id">>;
 
 export type ChangedPost = { id: string; slug: string };
 
 export interface PostRepository {
-  list(
-    page?: number,
-    pageSize?: number,
-  ): Promise<PaginatedResult<PostWithTags>>;
+  list(page?: number, pageSize?: number): Promise<PaginatedResult<PostSummary>>;
   listAdmin(
     page?: number,
     pageSize?: number,
-  ): Promise<PaginatedResult<PostWithTags>>;
+    filters?: AdminPostFilters,
+  ): Promise<AdminPostPage>;
   listAll(): Promise<PostWithTags[]>;
   listArchive(): Promise<ArchivePost[]>;
+  listSitemap(): Promise<SitemapEntry[]>;
   listPublishedSlugs(): Promise<string[]>;
   findSlugsByPrefix(prefix: string, excludingId?: string): Promise<string[]>;
   getBySlug(slug: string): Promise<PostWithTags | null>;
   getBySlugAny(slug: string): Promise<PostWithTags | null>;
   getById(id: string): Promise<PostWithTags | null>;
-  listByTag(tagSlug: string): Promise<PostWithTags[]>;
-  search(query: string): Promise<PostWithTags[]>;
+  listByTag(
+    tagSlug: string,
+    page?: number,
+    pageSize?: number,
+  ): Promise<PaginatedResult<PostSummary>>;
+  search(query: string): Promise<SearchPostResult[]>;
   searchAdmin(
     query: string,
     status?: PostStatus | "all",
     limit?: number,
-  ): Promise<PostWithTags[]>;
-  create(input: CreatePostInput): Promise<{ id: string }>;
+  ): Promise<PostSummary[]>;
+  create(
+    input: CreatePostInput,
+    options?: CreatePostWriteOptions,
+  ): Promise<PostWriteResult>;
+  readWriteReceipt(
+    editorId: string,
+    requestId: string,
+    requestHash: string,
+  ): Promise<PostWriteResult | null>;
   saveEdit(
     id: string,
     input: UpdatePostInput,
     editorId: string,
     tagIds: string[] | null,
-  ): Promise<void>;
+    options: UpdatePostWriteOptions,
+  ): Promise<PostWriteResult>;
   delete(id: string): Promise<{ slug: string | null }>;
   updateStatus(ids: string[], status: PostStatus): Promise<ChangedPost[]>;
   deleteBatch(ids: string[]): Promise<ChangedPost[]>;

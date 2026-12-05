@@ -2,6 +2,9 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { isInstallUrl, type InstallUrlFormat } from "@/lib/install/url-format";
+
+const MAX_ADMIN_PASSWORD_LENGTH = 128;
 
 type FieldProps = {
   name: string;
@@ -14,8 +17,9 @@ type FieldProps = {
   pattern?: string;
   autoComplete?: string;
   maxLength?: number;
+  urlFormat?: InstallUrlFormat;
 };
-function Field({ name, label, hint, ...props }: FieldProps) {
+function Field({ name, label, hint, urlFormat, ...props }: FieldProps) {
   return (
     <div className="space-y-1.5">
       <label htmlFor={name} className="text-sm font-medium">
@@ -26,6 +30,8 @@ function Field({ name, label, hint, ...props }: FieldProps) {
         id={name}
         name={name}
         required
+        data-url-format={urlFormat}
+        onInput={(event) => event.currentTarget.setCustomValidity("")}
         aria-describedby={hint ? name + "-hint" : undefined}
         {...props}
       />
@@ -59,6 +65,29 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !form.current) return;
+    for (const field of form.current.querySelectorAll<HTMLInputElement>(
+      "input[data-url-format]:enabled",
+    )) {
+      const format = field.dataset.urlFormat as InstallUrlFormat;
+      const message =
+        format === "http"
+          ? "请输入有效的 HTTP 或 HTTPS 地址。"
+          : "请输入有效的 PostgreSQL 连接串，例如 postgres:// 或 postgresql:// 开头的地址。";
+      field.setCustomValidity(
+        field.value && !isInstallUrl(field.value, format) ? message : "",
+      );
+    }
+    const password = form.current.querySelector<HTMLInputElement>(
+      "input[name=password]:enabled",
+    );
+    if (password) {
+      password.setCustomValidity(
+        password.value.length > MAX_ADMIN_PASSWORD_LENGTH
+          ? `管理员密码最多 ${MAX_ADMIN_PASSWORD_LENGTH} 个字符。`
+          : "",
+      );
+    }
+    if (!form.current.reportValidity()) return;
     if (step === 0) {
       move(1);
       return;
@@ -126,6 +155,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
     <form
       ref={form}
       onSubmit={submit}
+      noValidate
       className="mt-9 space-y-6"
       autoComplete="off"
     >
@@ -180,6 +210,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
           <Field
             name="connectionString"
             label="PostgreSQL 连接串"
+            urlFormat="postgres"
             type="password"
             hint="使用有权在目标数据库创建 quietpress schema 的账号。远程连接请启用 TLS。"
           />
@@ -188,6 +219,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
             <Field
               name="url"
               label="Supabase 项目地址"
+              urlFormat="http"
               type="url"
               placeholder="https://项目标识.supabase.co"
             />
@@ -205,6 +237,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
             <Field
               name="databaseUrl"
               label="Postgres 连接串"
+              urlFormat="postgres"
               type="password"
               hint="安装时用于建表，使用直连或 session pooler 的完整连接串。"
             />
@@ -247,6 +280,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
         <Field
           name="siteUrl"
           label="站点地址"
+          urlFormat="http"
           defaultValue={
             typeof window === "undefined" ? "" : window.location.origin
           }
@@ -264,8 +298,7 @@ export function InstallForm({ platformSecrets }: { platformSecrets: boolean }) {
           type="password"
           autoComplete="new-password"
           minLength={12}
-          maxLength={128}
-          hint="至少 12 个字符。"
+          hint={`至少 12 个字符，最多 ${MAX_ADMIN_PASSWORD_LENGTH} 个字符。`}
         />
         <Field
           name="setupKey"

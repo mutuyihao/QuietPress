@@ -60,7 +60,9 @@ function invalidatePosts(
 
   for (const slug of uniqueSlugs) {
     revalidatePath(postPath(slug));
-    revalidateTag(getPostCacheTag(slug), profile);
+    // A content write must not serve one stale article (or old-slug body) while
+    // refreshing in the background. Lists can retain their separate policy.
+    revalidateTag(getPostCacheTag(slug), { expire: 0 });
   }
 }
 

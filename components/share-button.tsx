@@ -1,58 +1,101 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Share2, Check } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 
 export function ShareButton() {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"ready" | "sharing" | "copied">("ready");
+  const [manualUrl, setManualUrl] = useState<string | null>(null);
+  const labelId = useId();
+
+  useEffect(() => {
+    if (state !== "copied") return;
+    const timeout = window.setTimeout(() => setState("ready"), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [state]);
 
   const handleShare = async () => {
+    if (state === "sharing") return;
+    setState("sharing");
     const url = window.location.href;
-    const title = document.title;
 
     if (navigator.share) {
       try {
-        await navigator.share({
-          title,
-          url,
-        });
-      } catch (err) {
-        // User cancelled or error occurred
-        if (err instanceof Error && err.name !== "AbortError") {
-          console.error("Error sharing:", err);
+        await navigator.share({ title: document.title, url });
+        setState("ready");
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") {
+          setState("ready");
+          return;
         }
       }
-    } else {
-      // Desktop fallback: copy to clipboard
-      try {
-        await navigator.clipboard.writeText(url);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      } catch (err) {
-        console.error("Failed to copy link:", err);
-      }
     }
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setState("copied");
+        return;
+      }
+    } catch {
+      // Fall back to manual copying when the browser denies clipboard access.
+    }
+    setState("ready");
+    setManualUrl(url);
   };
 
+  const copied = state === "copied";
   return (
-    <button
-      type="button"
-      onClick={handleShare}
-      className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground transition-all duration-200 cursor-pointer focus:outline-none"
-      aria-label={copied ? "链接已复制" : "分享文章"}
-      aria-live="polite"
+    <Popover
+      open={manualUrl !== null}
+      onOpenChange={(open) => {
+        if (open) void handleShare();
+        else setManualUrl(null);
+      }}
     >
-      {copied ? (
-        <>
-          <Check className="h-3.5 w-3.5 text-green-600 dark:text-green-400" />
-          <span className="text-green-600 dark:text-green-400">已复制</span>
-        </>
-      ) : (
-        <>
-          <Share2 className="h-3.5 w-3.5" />
-          <span>分享</span>
-        </>
-      )}
-    </button>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-sm text-[13px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          aria-label="分享文章"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3.5 w-3.5 text-green-600 dark:text-green-400" />
+              <span className="text-green-600 dark:text-green-400">已复制</span>
+            </>
+          ) : (
+            <>
+              <Share2 className="h-3.5 w-3.5" />
+              <span>分享</span>
+            </>
+          )}
+        </button>
+      </PopoverTrigger>
+      <span role="status" className="sr-only">
+        {copied ? "链接已复制" : ""}
+      </span>
+      <PopoverContent
+        aria-labelledby={labelId}
+        collisionPadding={12}
+        className="max-w-[calc(100vw-1.5rem)]"
+      >
+        <label className="block space-y-2 text-sm">
+          <span id={labelId}>手动复制文章链接</span>
+          <Input
+            readOnly
+            value={manualUrl ?? ""}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </label>
+      </PopoverContent>
+    </Popover>
   );
 }

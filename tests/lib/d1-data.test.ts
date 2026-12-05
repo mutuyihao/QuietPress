@@ -73,9 +73,10 @@ describe("D1 content data access", () => {
     expect(result.items[0]).toMatchObject({
       id: "a",
       tags: [{ slug: "tag" }],
-      noindex: false,
     });
-    expect(await posts.listByTag("tag")).toMatchObject([
+    expect(result.items[0]).not.toHaveProperty("content_markdown");
+    expect(result.items[0]).not.toHaveProperty("noindex");
+    expect((await posts.listByTag("tag")).items).toMatchObject([
       { id: "a", tags: [{ id: "t" }] },
     ]);
     expect(await tags.listWithPostCounts()).toMatchObject([

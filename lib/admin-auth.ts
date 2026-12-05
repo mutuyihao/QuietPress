@@ -6,15 +6,16 @@ import {
 } from "@/lib/db/application";
 import { OWNER_SESSION_COOKIE, readOwnerSession } from "@/lib/auth/owner";
 import { cookies } from "next/headers";
+import { observeOperation } from "@/lib/observability";
 
 export async function getAdminSession() {
   const config = getInstallationConfig();
   if (isReadOnlyPreview(config)) return null;
   if (config && config.provider !== "supabase") {
     const db = getApplicationExecutor(config);
-    const user = await readOwnerSession(
-      db,
-      (await cookies()).get(OWNER_SESSION_COOKIE)?.value,
+    const token = (await cookies()).get(OWNER_SESSION_COOKIE)?.value;
+    const user = await observeOperation("auth", "readSession", () =>
+      readOwnerSession(db, token),
     );
     if (!user) return null;
     return {
@@ -27,7 +28,7 @@ export async function getAdminSession() {
   const {
     data: { user },
     error: userError,
-  } = await supabase.auth.getUser();
+  } = await observeOperation("auth", "getUser", () => supabase.auth.getUser());
 
   if (userError || !user) {
     return null;

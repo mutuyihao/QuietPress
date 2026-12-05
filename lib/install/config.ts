@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { isInstallUrl } from "./url-format";
 
 const shared = {
   ipHashSecret: z.string().min(1),
@@ -11,12 +12,7 @@ export const installationSchema = z.discriminatedUnion("provider", [
   z.object({
     ...shared,
     provider: z.literal("postgres"),
-    connectionString: z
-      .string()
-      .url()
-      .refine((s) =>
-        ["postgres:", "postgresql:"].includes(new URL(s).protocol),
-      ),
+    connectionString: z.string().refine((s) => isInstallUrl(s, "postgres")),
   }),
   z.object({
     ...shared,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { migrationOperationId } from "@/lib/migration/operation-id";
 import {
   createBlogPostDraft,
   deleteBlogPost,
@@ -53,6 +54,46 @@ export class McpScopeError extends Error {
   }
 }
 
+export class McpToolArgumentError extends Error {
+  readonly fields: string[];
+  readonly issues: { field: string; code: string; message: string }[];
+
+  constructor(
+    public readonly toolName: string,
+    error: z.ZodError,
+    guidance: string,
+  ) {
+    super(guidance);
+    this.name = "McpToolArgumentError";
+    // Report schema locations and safe reasons, never the supplied payload or
+    // Zod's received enum/literal values (which may contain private content).
+    this.issues = error.issues.slice(0, 20).map((issue) => ({
+      field:
+        issue.path
+          .map((part) =>
+            typeof part === "number"
+              ? String(part)
+              : /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(part)
+                ? part
+                : "*",
+          )
+          .join(".") || "arguments",
+      code: issue.code,
+      message:
+        issue.code === "invalid_type" && issue.received === "undefined"
+          ? "Required argument."
+          : issue.code === "invalid_string" && issue.validation === "uuid"
+            ? "Must be a UUID."
+            : issue.code === "invalid_literal" && issue.expected === true
+              ? "Must be true."
+              : issue.code === "unrecognized_keys"
+                ? "Remove arguments not listed in this tool's schema."
+                : "Value does not match this tool's schema.",
+    }));
+    this.fields = [...new Set(this.issues.map((issue) => issue.field))];
+  }
+}
+
 export interface McpHandlerContext {
   access: McpAccessContext;
   blog: BlogServiceContext;
@@ -63,13 +104,20 @@ interface McpToolDefinition {
   description: string;
   scopes: McpScope[];
   inputSchema: JsonSchema;
+  argumentGuidance?: string;
   parse: (value: unknown) => unknown;
   handler: (context: McpHandlerContext, args: unknown) => Promise<unknown>;
 }
 
 const dangerousSchema = z.object({
   confirm: z.literal(true),
-  idempotency_key: z.string().min(8).max(120),
+  idempotency_key: z
+    .string({
+      required_error:
+        "Provide a stable idempotency_key (8-120 characters) and reuse it with the identical request when retrying.",
+    })
+    .min(8)
+    .max(120),
 });
 
 const optionalUrl = optionalHttpUrlSchema.nullable().optional();
@@ -87,30 +135,52 @@ const getPostSchema = z
   })
   .refine((value) => Boolean(value.id || value.slug), "id or slug is required");
 
-const createDraftSchema = z.object({
-  title: postTitleSchema,
-  content_markdown: postContentMarkdownSchema,
-  excerpt: postExcerptSchema.nullable().optional(),
-  cover_image_url: optionalUrl,
-  seo_title: postSeoTitleSchema.nullable().optional(),
-  seo_description: postSeoDescriptionSchema.nullable().optional(),
-  canonical_url: optionalUrl,
-  noindex: z.boolean().optional(),
-  tag_slugs: z.array(tagSlugStringSchema).optional(),
-});
+const createDraftSchema = z
+  .object({
+    request_id: z
+      .string({
+        required_error:
+          "Generate a UUID request_id and reuse it only when retrying this draft creation.",
+      })
+      .uuid(),
+    title: postTitleSchema,
+    content_markdown: postContentMarkdownSchema,
+    excerpt: postExcerptSchema.nullable().optional(),
+    cover_image_url: optionalUrl,
+    seo_title: postSeoTitleSchema.nullable().optional(),
+    seo_description: postSeoDescriptionSchema.nullable().optional(),
+    canonical_url: optionalUrl,
+    noindex: z.boolean().optional(),
+    tag_slugs: z.array(tagSlugStringSchema).optional(),
+  })
+  .strict();
 
-const updatePostSchema = z.object({
-  id: z.string().uuid(),
-  title: postTitleSchema.optional(),
-  content_markdown: postContentMarkdownSchema.optional(),
-  excerpt: postExcerptSchema.nullable().optional(),
-  cover_image_url: optionalUrl,
-  seo_title: postSeoTitleSchema.nullable().optional(),
-  seo_description: postSeoDescriptionSchema.nullable().optional(),
-  canonical_url: optionalUrl,
-  noindex: z.boolean().optional(),
-  tag_slugs: z.array(tagSlugStringSchema).optional(),
-});
+const updatePostSchema = z
+  .object({
+    id: z.string().uuid(),
+    request_id: z
+      .string({
+        required_error:
+          "Generate a UUID request_id and reuse it only when retrying this update.",
+      })
+      .uuid(),
+    expected_version: z
+      .string({
+        required_error:
+          "Call blog.get_post first, then pass its content_version as expected_version.",
+      })
+      .uuid(),
+    title: postTitleSchema.optional(),
+    content_markdown: postContentMarkdownSchema.optional(),
+    excerpt: postExcerptSchema.nullable().optional(),
+    cover_image_url: optionalUrl,
+    seo_title: postSeoTitleSchema.nullable().optional(),
+    seo_description: postSeoDescriptionSchema.nullable().optional(),
+    canonical_url: optionalUrl,
+    noindex: z.boolean().optional(),
+    tag_slugs: z.array(tagSlugStringSchema).optional(),
+  })
+  .strict();
 
 const postIdDangerousSchema = dangerousSchema.extend({
   id: z.string().uuid(),
@@ -177,10 +247,12 @@ const previewImportSchema = z.object({
   package: quietPressExportV1Schema,
 });
 
-const importPackageSchema = dangerousSchema.extend({
-  package: quietPressExportV1Schema,
-  options: migrationImportOptionsSchema,
-});
+const importPackageSchema = dangerousSchema
+  .extend({
+    package: quietPressExportV1Schema,
+    options: migrationImportOptionsSchema.strict(),
+  })
+  .strict();
 
 const emptySchema = z.object({}).optional();
 
@@ -224,7 +296,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "blog.get_post",
-    description: "Read a full post by id or slug.",
+    description:
+      "Read a full post by id or slug, including content_version required for updates.",
     scopes: ["posts:read"],
     inputSchema: schema({
       id: stringProp("Post UUID."),
@@ -236,10 +309,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "blog.create_post_draft",
-    description: "Create a draft post. Publishing requires blog.publish_post.",
+    description:
+      "Create a draft post with a caller-generated UUID request_id. Reuse the same request_id and payload for retries. Returns a save receipt; read blog.get_post for content. Publishing requires blog.publish_post.",
     scopes: ["posts:write"],
+    argumentGuidance:
+      "blog.create_post_draft requires a caller-generated UUID request_id, title and content_markdown. Persist the request before sending; reuse its request_id and identical arguments after an unknown result. JSON-RPC id is not request_id. Read tools/list to update an older client.",
     inputSchema: schema(
       {
+        request_id: {
+          type: "string",
+          format: "uuid",
+          description:
+            "UUID for this creation. Reuse only for an identical retry.",
+        },
         title: stringProp("Post title."),
         content_markdown: stringProp("Post body in Markdown."),
         excerpt: stringProp("Optional excerpt."),
@@ -250,7 +332,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         noindex: booleanProp("Whether search engines should skip indexing."),
         tag_slugs: { type: "array", items: { type: "string" } },
       },
-      ["title", "content_markdown"],
+      ["request_id", "title", "content_markdown"],
     ),
     parse: parseWith(createDraftSchema),
     handler: (context, args) =>
@@ -261,11 +343,26 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "blog.update_post",
-    description: "Update editable post fields without changing publish state.",
+    description:
+      "Update editable post fields without changing publish state. First read blog.get_post and pass its content_version as expected_version. Reuse request_id only for an identical retry. On POST_CONFLICT, reread and merge before a new update. Returns a save receipt.",
     scopes: ["posts:write"],
+    argumentGuidance:
+      "blog.update_post requires id, a caller-generated UUID request_id, and expected_version from the blog.get_post content_version on which the edits were based. Persist and retry identical arguments after an unknown result. On POST_CONFLICT, reread and merge before using a new request_id; never substitute the latest version into unchanged stale edits.",
     inputSchema: schema(
       {
         id: stringProp("Post UUID."),
+        request_id: {
+          type: "string",
+          format: "uuid",
+          description:
+            "UUID for this update. Reuse only for an identical retry.",
+        },
+        expected_version: {
+          type: "string",
+          format: "uuid",
+          description:
+            "content_version returned by the blog.get_post read that these edits are based on.",
+        },
         title: stringProp("New post title."),
         content_markdown: stringProp("New Markdown body."),
         excerpt: stringProp("New excerpt."),
@@ -276,7 +373,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         noindex: booleanProp("Whether search engines should skip indexing."),
         tag_slugs: { type: "array", items: { type: "string" } },
       },
-      ["id"],
+      ["id", "request_id", "expected_version"],
     ),
     parse: parseWith(updatePostSchema),
     handler: (context, args) =>
@@ -526,8 +623,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "blog.import_package",
     description:
-      "Import a QuietPress migration package. Requires confirmation and idempotency key.",
+      "Import a QuietPress v1 package after preview and confirmation. Persist idempotency_key, package and options before sending; retry them unchanged after an unknown result. The stable key maps to an owner-scoped operationId. Returns database/media results plus operationId, attemptId and replayed. Do not switch keys to repeat a duplicate import when its result is uncertain.",
     scopes: ["migration:write"],
+    argumentGuidance:
+      "blog.import_package requires package, options, confirm: true and a stable idempotency_key (8-120 characters). MCP uses idempotency_key, not the admin HTTP API's operationId. Preview with blog.preview_import_package first. On an unknown result, reuse the same key, package and options; do not create a new import to bypass uncertainty.",
     inputSchema: schema(
       {
         package: {
@@ -537,11 +636,42 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         options: {
           type: "object",
           description: "Migration conflict and media options.",
+          properties: {
+            importSettings: booleanProp(
+              "Import public site content settings; defaults to true.",
+            ),
+            importMedia: booleanProp(
+              "Fetch referenced media into the target storage; defaults to true.",
+            ),
+            postActions: {
+              type: "object",
+              additionalProperties: {
+                type: "string",
+                enum: ["skip", "overwrite", "duplicate"],
+              },
+              description:
+                "Map source article slugs to conflict choices. Preserve exactly when retrying.",
+            },
+            tagActions: {
+              type: "object",
+              additionalProperties: {
+                type: "string",
+                enum: ["reuse", "overwrite"],
+              },
+              description:
+                "Map source tag slugs to conflict choices. Preserve exactly when retrying.",
+            },
+          },
+          additionalProperties: false,
         },
         confirm: booleanProp("Must be true."),
-        idempotency_key: stringProp(
-          "Caller-provided unique key for this unsafe action.",
-        ),
+        idempotency_key: {
+          ...stringProp(
+            "Caller-generated key for this logical import. Persist and reuse with identical package/options until its result is confirmed; a UUID is suitable. Do not pass operationId here.",
+          ),
+          minLength: 8,
+          maxLength: 120,
+        },
       },
       ["package", "options", "confirm", "idempotency_key"],
     ),
@@ -552,6 +682,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         context.blog,
         parsed.package,
         parsed.options,
+        migrationOperationId(context.blog.userId, parsed.idempotency_key),
       );
     },
   },
@@ -586,7 +717,20 @@ export async function callMcpTool(
     throw new McpScopeError(tool.scopes);
   }
 
-  const args = tool.parse(rawArgs);
+  let args: unknown;
+  try {
+    args = tool.parse(rawArgs);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw new McpToolArgumentError(
+        name,
+        error,
+        tool.argumentGuidance ??
+          `Invalid arguments for ${name}. Read this tool's current schema from tools/list and correct the listed fields before retrying.`,
+      );
+    }
+    throw error;
+  }
   return tool.handler(context, args);
 }
 
@@ -720,8 +864,8 @@ export function getMcpPrompt(name: string, args: Record<string, unknown>) {
   if (!prompt) throw new Error(`Unknown prompt: ${name}`);
 
   const textByPrompt: Record<string, string> = {
-    draft_post: `Draft a QuietPress blog post about "${String(args.topic || "")}" for ${String(args.audience || "general readers")}. Return title, excerpt, markdown body, SEO title, SEO description, and tag suggestions.`,
-    revise_post: `Read quietpress://posts or call blog.get_post for slug "${String(args.slug || "")}", then propose a clearer structure, edits, SEO metadata, and safe update steps.`,
+    draft_post: `Draft a QuietPress blog post about "${String(args.topic || "")}" for ${String(args.audience || "general readers")}. Return title, excerpt, markdown body, SEO title, SEO description, and tag suggestions. If asked to save, call blog.create_post_draft with a caller-generated UUID request_id; persist that ID and complete arguments before sending, and retry the identical request after an unknown result. Use the returned receipt id for later reads. Do not publish without explicit approval.`,
+    revise_post: `Call blog.get_post for slug "${String(args.slug || "")}" to read the full article and content_version; search/resource summaries are not an editing baseline. Propose a clearer structure, edits and SEO metadata. If asked to save, call blog.update_post with the article id, a new UUID request_id, and the read content_version as expected_version. Persist the exact request before sending and retry it unchanged after an unknown result. On POST_CONFLICT, reread and merge before a new request; do not replace expected_version automatically to overwrite stale content.`,
     seo_review: `Review the post "${String(args.slug || "")}" for search intent, title quality, excerpt, headings, internal links, canonical URL, and noindex risk.`,
     content_calendar: `Create a practical QuietPress content calendar around "${String(args.theme || "")}" with article ideas, publishing cadence, and tag suggestions.`,
     comment_reply: `Read comment "${String(args.comment_id || "")}" and suggest a concise, professional reply. Do not publish without explicit approval.`,
