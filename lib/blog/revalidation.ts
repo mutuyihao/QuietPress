@@ -1,5 +1,8 @@
 import { revalidatePath, revalidateTag } from "next/cache";
-import { getPostCacheTag } from "@/lib/blog/cache-tags";
+import {
+  getPostCacheTag,
+  POST_VISIBILITY_CACHE_TAG,
+} from "@/lib/blog/cache-tags";
 import { postPath, tagPath } from "@/lib/route-segments";
 
 export function revalidateAllContent() {
@@ -22,17 +25,34 @@ export function revalidateAllContent() {
   revalidateTag("posts", "max");
   revalidateTag("tags", "max");
   revalidateTag("settings", "max");
+  revalidateTag(POST_VISIBILITY_CACHE_TAG, { expire: 0 });
 }
 
 export function revalidatePostContent(
   ...slugs: Array<string | null | undefined>
+) {
+  invalidatePosts(slugs, "max");
+}
+
+export function revalidatePostVisibility(slugs: string[]) {
+  if (!slugs.length) return;
+  const profile = { expire: 0 };
+  invalidatePosts(slugs, profile);
+  // Old slugs and encoded URL variants can resolve to the same post. Expire
+  // cached lookups of those aliases as soon as its public visibility changes.
+  revalidateTag(POST_VISIBILITY_CACHE_TAG, profile);
+}
+
+function invalidatePosts(
+  slugs: Array<string | null | undefined>,
+  profile: "max" | { expire: number },
 ) {
   revalidatePath("/");
   revalidatePath("/admin");
   revalidatePath("/page/[pageNumber]", "page");
   revalidatePath("/rss.xml");
   revalidatePath("/sitemap.xml");
-  revalidateTag("posts", "max");
+  revalidateTag("posts", profile);
 
   const uniqueSlugs = Array.from(
     new Set(slugs.filter((slug): slug is string => Boolean(slug))),
@@ -40,7 +60,9 @@ export function revalidatePostContent(
 
   for (const slug of uniqueSlugs) {
     revalidatePath(postPath(slug));
-    revalidateTag(getPostCacheTag(slug), "max");
+    // A content write must not serve one stale article (or old-slug body) while
+    // refreshing in the background. Lists can retain their separate policy.
+    revalidateTag(getPostCacheTag(slug), { expire: 0 });
   }
 }
 

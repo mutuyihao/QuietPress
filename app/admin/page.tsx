@@ -6,21 +6,35 @@ import { TrendChart } from "@/components/admin-trend-chart";
 import { Button } from "@/components/ui/button";
 import { getAdminPostSummary, getAllPostsAdmin } from "@/lib/admin-queries";
 import { Pagination } from "@/components/pagination";
+import type { PostStatus } from "@/lib/types";
+import { logger } from "@/lib/logger";
 
 export default async function AdminDashboard({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; q?: string; status?: string }>;
 }) {
   const params = await searchParams;
-  const page = Math.max(1, parseInt(params.page || "1", 10) || 1);
+  const parsedPage = Number(params.page || 1);
+  const page =
+    Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const query = (params.q || "").trim().slice(0, 200);
+  const status = ["draft", "scheduled", "published", "archived"].includes(
+    params.status || "",
+  )
+    ? (params.status as PostStatus)
+    : "all";
   const [postResult, summary] = await Promise.all([
-    getAllPostsAdmin(page, 50),
-    getAdminPostSummary(),
+    getAllPostsAdmin(page, 50, { query, status }),
+    getAdminPostSummary().catch((error: unknown) => {
+      logger.error("admin summary unavailable", { error });
+      return null;
+    }),
   ]);
 
   const posts = postResult.items;
-  const { totalPosts, totalViews, draftsCount, totalTags, topPosts } = summary;
+  const { totalPosts, totalViews, draftsCount, totalTags } = summary || {};
+  const topPosts = summary?.topPosts || [];
   const maxViews = topPosts[0]?.views_count || 1;
 
   return (
@@ -38,6 +52,14 @@ export default async function AdminDashboard({
         </Button>
       </div>
 
+      {!summary && (
+        <p role="status" className="text-sm text-muted-foreground">
+          全站统计暂时不可用。
+          <Link href="/admin" className="underline">
+            重新加载
+          </Link>
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
         <div className="admin-panel relative flex flex-col justify-between p-5 transition-colors duration-300 hover:border-foreground/20">
           <div className="flex items-center justify-between text-muted-foreground">
@@ -46,7 +68,7 @@ export default async function AdminDashboard({
           </div>
           <div className="mt-4">
             <h3 className="font-mono text-2xl font-semibold tracking-tight text-foreground">
-              {totalPosts}
+              {totalPosts ?? "—"}
             </h3>
           </div>
         </div>
@@ -58,7 +80,7 @@ export default async function AdminDashboard({
           </div>
           <div className="mt-4">
             <h3 className="font-mono text-2xl font-semibold tracking-tight text-foreground">
-              {totalViews}
+              {totalViews ?? "—"}
             </h3>
           </div>
         </div>
@@ -70,7 +92,7 @@ export default async function AdminDashboard({
           </div>
           <div className="mt-4">
             <h3 className="font-mono text-2xl font-semibold tracking-tight text-foreground">
-              {draftsCount}
+              {draftsCount ?? "—"}
             </h3>
           </div>
         </div>
@@ -82,7 +104,7 @@ export default async function AdminDashboard({
           </div>
           <div className="mt-4">
             <h3 className="font-mono text-2xl font-semibold tracking-tight text-foreground">
-              {totalTags}
+              {totalTags ?? "—"}
             </h3>
           </div>
         </div>
@@ -91,19 +113,29 @@ export default async function AdminDashboard({
       <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <h2 className="admin-section-title">文章管理</h2>
-          <AdminPostList posts={posts} />
+          <AdminPostList
+            key={`${query}:${status}:${postResult.page}`}
+            posts={posts}
+            query={query}
+            status={status}
+            counts={postResult.statusCounts}
+          />
           {postResult.totalPages > 1 && (
             <Pagination
               currentPage={postResult.page}
               totalPages={postResult.totalPages}
               basePath="/admin"
+              query={{
+                ...(query ? { q: query } : {}),
+                ...(status !== "all" ? { status } : {}),
+              }}
             />
           )}
         </div>
 
         <div className="space-y-6">
           <TrendChart />
-          <ViewsChart posts={posts} />
+          {summary && <ViewsChart posts={topPosts} />}
 
           <div className="space-y-4">
             <h2 className="admin-section-title flex items-center gap-2">
@@ -113,7 +145,7 @@ export default async function AdminDashboard({
             <div className="admin-panel space-y-4 p-5">
               {topPosts.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
-                  暂无统计数据
+                  {summary ? "暂无统计数据" : "排行暂时不可用"}
                 </p>
               ) : (
                 topPosts.map((post, index) => {

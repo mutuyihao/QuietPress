@@ -64,10 +64,111 @@ POST /oauth/revoke
 
 发布、删除、设置修改和迁移导入等高风险工具要求 `confirm: true` 和 `idempotency_key`。
 
+## 文章版本与写入重试
+
+`blog.create_post_draft` 需要调用者生成 UUID `request_id`。更新前先用 `blog.get_post` 取得 `content_version`，调用 `blog.update_post` 时传入新的 `request_id` 和这个值作为 `expected_version`。更新与创建返回 `{ id, slug, content_version, request_id, replayed }` 回执；需要完整正文时再调用读取工具。
+
+一次提交及其重试必须使用相同请求标识和相同内容。结果未知时先重放原请求，确认原结果后才为续写生成新标识；同一标识换内容会返回 `REQUEST_ID_REUSED`。`POST_CONFLICT` 表示版本已变化，需重新读取并核对修改，不能自动把最新版本号套在旧内容上强行覆盖。阅读量增长不会造成内容版本冲突。
+
+`blog.import_package` 使用原有 `idempotency_key` 生成按管理员隔离的稳定操作标识。相同包和选项重试会返回已提交的原结果；`MIGRATION_IMPORT_UNCERTAIN` 时继续使用同一键核对，不要换键重复执行“复制导入”。文章写入与迁移导入的回执会持久保存，标签改名或删除不影响已完成文章请求的重放。
+
+旧客户端应重新读取工具 schema，补齐新增的必填参数。参数错误返回 JSON-RPC `-32602`；文章冲突返回 `-32009` 并在 `error.data.code` 中标明原因，迁移状态错误返回 `-32010`。审计持久化失败会单独记入服务端错误日志，不会把已确认的保存结果改成失败。
+
+### 调用方升级
+
+先刷新 `tools/list`。服务端公开的写入工具名称与参数如下；客户端若另有包装名称，需同步更新其参数映射。
+
+| 调用入口                                     | 操作标识                                      | 版本要求                                                                    |
+| -------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------- |
+| MCP `blog.create_post_draft`                 | 调用者生成并保存 UUID `request_id`            | 无；只创建草稿                                                              |
+| MCP `blog.update_post`                       | 每次新修改使用新的 UUID `request_id`          | `expected_version` 必须来自这次编辑所依据的 `blog.get_post.content_version` |
+| MCP `blog.import_package`                    | 稳定 `idempotency_key`，8–120 字符；UUID 可用 | 先预检，确认后携带 `confirm: true`                                          |
+| 后台 HTTP `POST /api/admin/migration/import` | UUID `operationId`                            | 此字段属于后台 HTTP 接口，MCP 调用仍传 `idempotency_key`                    |
+
+JSON-RPC 外层 `id` 用于关联一次传输请求，不能替代 `request_id` 或 `idempotency_key`。调用方应在**发送前**持久保存工具名称、完整参数和操作标识。网络错误、超时或通用 `-32000` 不能证明写入没有发生；恢复连接后先原样重放，再处理后续修改。服务端不会替旧客户端补请求 ID，也不会自动读取最新版本来绕过冲突检查。
+
+下例省略 OAuth 连接与调用方自己的持久化实现，`client` 表示已连接的 MCP 客户端。`callTool` 返回 MCP 的 `content`，QuietPress 的 JSON 回执位于其中的文本块。
+
+```js
+// 生成一次并持久保存 createCall；重试时读取并发送同一个对象。
+const createCall = {
+  name: "blog.create_post_draft",
+  arguments: {
+    request_id: crypto.randomUUID(),
+    title: "第一篇草稿",
+    content_markdown: "草稿正文",
+  },
+};
+const createdResult = await client.callTool(createCall);
+const created = JSON.parse(createdResult.content[0].text);
+
+const readResult = await client.callTool({
+  name: "blog.get_post",
+  arguments: { id: created.id },
+});
+const loaded = JSON.parse(readResult.content[0].text);
+
+// 根据 loaded.content_markdown 编辑，随后持久保存完整 updateCall。
+const updateCall = {
+  name: "blog.update_post",
+  arguments: {
+    id: loaded.id,
+    request_id: crypto.randomUUID(),
+    expected_version: loaded.content_version,
+    content_markdown: "根据刚读取版本修改后的正文",
+  },
+};
+const updatedResult = await client.callTool(updateCall);
+const updated = JSON.parse(updatedResult.content[0].text);
+```
+
+这里的 UUID 生成代码只在准备**新的逻辑操作**时执行。重试函数不能重新执行它，也不能换成新的 `expected_version`。`replayed: true` 表示返回先前已提交的回执，回执中的版本可能早于文章当前版本；开始新的编辑前应再次读取并核对正文。
+
+迁移导入同样固定整个请求。`migrationPackage` 是原始 v1 包；先调用 `blog.preview_import_package`，核对冲突后再准备下面的参数。示例选择把同 slug 文章另存副本，因此结果未知时尤其不能换键重做。
+
+```js
+const importCall = {
+  name: "blog.import_package",
+  arguments: {
+    package: migrationPackage,
+    options: {
+      importSettings: false,
+      importMedia: true,
+      postActions: { "existing-post": "duplicate" },
+      tagActions: {},
+    },
+    confirm: true,
+    idempotency_key: crypto.randomUUID(),
+  },
+};
+// 持久保存 importCall 后发送；未知结果时原样重放 importCall。
+const importedResult = await client.callTool(importCall);
+const imported = JSON.parse(importedResult.content[0].text);
+// imported 包含 database、media、operationId、attemptId、replayed。
+```
+
+### 按错误决定下一步
+
+直接使用 HTTP/JSON-RPC 的调用方必须检查响应的 `error`，不能仅以 HTTP 200 判断成功。SDK 调用方应捕获协议错误并读取其 `code` / `data`。
+
+| JSON-RPC / 业务错误                          | 调用方处理                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `-32602`                                     | 根据 `error.data.tool`、`fields`、`issues` 和错误说明更新参数。缺少版本时先读取文章并重新核对编辑；不要由兼容层偷偷补最新版本。 |
+| `-32009` / `POST_CONFLICT`                   | 保留本地修改，重新读取、比较并合并；明确形成新修改后生成新 `request_id`。                                                       |
+| `-32009` / `REQUEST_ID_REUSED`               | 核对该 ID 原来的请求与回执；不同内容不能冒用旧 ID。                                                                             |
+| `-32009` / `POST_NOT_FOUND`                  | 保留修改并核对文章是否已删除。                                                                                                  |
+| `-32010` / `MIGRATION_IMPORT_UNCERTAIN`      | 保留原包、原选项和原键，继续重放核对。                                                                                          |
+| `-32010` / `IMPORT_REQUEST_REUSED`           | 同一键对应了不同请求，先核对原操作，不要自动换键重导。                                                                          |
+| `-32010` / `MIGRATION_IMPORT_REJECTED`       | 此次数据库导入已确认回滚；修正问题后可以明确开始新操作。                                                                        |
+| `-32010` / `MIGRATION_IMPORT_CLEANUP_FAILED` | 内容可能已经提交，媒体清理未完成；保留操作信息并用原键核对。收到成功回执不代表遗留媒体已经清理。                                |
+| 网络中断、超时、通用 `-32000`                | 结果未知，先原样重试。重试前不要根据猜测生成新 ID。                                                                             |
+
+参数错误只报告字段位置和校验原因，不回显完整包、正文或非法字段值。查看回执与处理错误时，也应避免把 token 或整份私有内容写入客户端日志。
+
 ## 启用步骤
 
-1. 确认已执行所有数据库迁移，包括 `202606070002_quietpress_mcp_oauth.sql` 和 `202606070003_mcp_dynamic_client_registration.sql`。
-2. 确认服务端环境变量包含 `SUPABASE_SERVICE_ROLE_KEY` 或 Vercel Marketplace 注入的 `SUPABASE_SECRET_KEY`。
+1. 确认已执行所有数据库迁移，包括 OAuth 的 `202606070002_quietpress_mcp_oauth.sql`、`202606070003_mcp_dynamic_client_registration.sql`，以及写入协议的 `202612050002_post_write_protocol.sql` 和导入回执的 `202612050003_import_receipts.sql`。数据库升级步骤见 [部署指南](setup.md)。
+2. Supabase 部署需确认服务端具有 `SUPABASE_SERVICE_ROLE_KEY`、`SUPABASE_SECRET_KEY` 或安装配置中的服务端密钥；其他数据库沿用安装配置。
 3. 部署到 HTTPS 域名。生产环境不要通过明文 HTTP 暴露远程 MCP。
 4. 登录后台，进入 `/admin/ai-access`。
 5. 点击 `Enable MCP`。
@@ -155,7 +256,7 @@ curl -X POST https://your-domain.com/oauth/register \
 
 ## 审计和撤销
 
-每次 MCP tool 调用都会写入 `mcp_oauth_audit_logs`，包含：
+每次 MCP tool 调用都会尝试写入 `mcp_oauth_audit_logs`，包含：
 
 - 管理员 user id。
 - OAuth client id。
@@ -179,14 +280,14 @@ curl -X POST https://your-domain.com/oauth/register \
 - access token 短期有效，refresh token 轮换。
 - token 的 `resource` 必须精确匹配当前站点的 `/api/mcp`。
 - token 不允许通过 URL query 传递。
-- scope 不足时返回 `403`。
+- 工具 scope 不足时返回 JSON-RPC `-32003`，并在 `error.data.requiredScopes` 中列出所需权限；此类 MCP 响应的 HTTP 状态可以是 `200`。
 - 媒体 URL 上传会拒绝非 HTTP(S)、localhost、内网 IP、非图片 MIME、超大文件和超时下载。
 - 站点设置工具只更新数据库中的公开配置字段，不读取或修改环境变量和密钥。
 
 ## 故障排查
 
 - `401 Unauthorized`: 客户端未登录、token 过期、token 被撤销，或 Remote MCP 未完成 OAuth 流程。
-- `403 Forbidden`: token 有效，但缺少工具要求的 scope。
+- `403 Forbidden`: Remote MCP 被关闭等传输层拒绝；工具 scope 不足应检查 JSON-RPC `-32003`。
 - `invalid_target`: OAuth `resource` 不是当前站点的 `/api/mcp`。
 - `invalid_client_metadata`: DCR 请求中的 redirect URI、scope、grant type 或 client metadata 不符合要求。
 - `redirect_uri is not registered`: 手工 client 的 redirect URI 和客户端发起授权时的 redirect URI 不完全一致。
@@ -201,3 +302,5 @@ curl -X POST https://your-domain.com/oauth/register \
 - `/.well-known/oauth-authorization-server` 包含 `registration_endpoint`。
 - DCR 注册成功后，后台 OAuth Clients 列表出现 dynamic client。
 - 使用一个 MCP 客户端完成“创建草稿 -> 管理员授权发布 scope -> 发布文章 -> 前台可见”的完整流程。
+- 在独立测试站验证创建和更新同请求重放不新增文章或修订；旧版本更新返回 `POST_CONFLICT`。
+- 对 `duplicate` 导入复用原键和原参数，确认只创建一次副本；缺少写入参数应返回可操作的 `-32602`，不执行写入。

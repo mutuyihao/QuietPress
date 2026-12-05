@@ -38,8 +38,18 @@ describe("release database targeting", () => {
     ).toBe(0);
   });
 
-  it("checks runtime secrets before touching a production database", () => {
-    const result = runBootstrap({ VERCEL: "1", VERCEL_ENV: "production" });
+  it("allows the first deployment to start without a database", () => {
+    expect(runBootstrap({ VERCEL: "1", VERCEL_ENV: "production" }).status).toBe(
+      0,
+    );
+  });
+
+  it("checks runtime secrets before touching a configured production database", () => {
+    const result = runBootstrap({
+      VERCEL: "1",
+      VERCEL_ENV: "production",
+      NEXT_PUBLIC_SUPABASE_URL: "https://example.test",
+    });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("IP_HASH_SECRET");
   });

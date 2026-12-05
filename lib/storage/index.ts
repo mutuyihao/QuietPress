@@ -3,6 +3,8 @@ export type {
   StorageUsage,
   StoredFile,
   UploadResult,
+  StoragePageOptions,
+  StorageFilePage,
 } from "./types";
 export type { StorageUsageOverview } from "./usage";
 export type {

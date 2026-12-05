@@ -17,15 +17,19 @@ import {
   CheckSquare,
   X,
 } from "lucide-react";
+import { getBatchSelection } from "@/lib/post-selection";
 import { formatDate } from "@/lib/blog-utils";
 import { batchUpdatePosts, batchDeletePosts } from "@/lib/actions";
-import type { PostWithTags, PostStatus } from "@/lib/types";
+import type { PostSummary, PostStatus } from "@/lib/types";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 interface AdminPostListProps {
-  posts: PostWithTags[];
+  posts: PostSummary[];
+  query: string;
+  status: "all" | PostStatus;
+  counts: Record<"all" | PostStatus, number>;
 }
 
 type OptimisticPostsAction =
@@ -46,7 +50,20 @@ const statusLabels: Record<PostStatus, string> = {
   archived: "已归档",
 };
 
-export function AdminPostList({ posts }: AdminPostListProps) {
+function filterUrl(query: string, status: "all" | PostStatus) {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (status !== "all") params.set("status", status);
+  const search = params.toString();
+  return search ? `/admin?${search}` : "/admin";
+}
+
+export function AdminPostList({
+  posts,
+  query,
+  status,
+  counts,
+}: AdminPostListProps) {
   const router = useRouter();
   const [optimisticPosts, applyOptimisticPosts] = useOptimistic(
     posts,
@@ -55,54 +72,65 @@ export function AdminPostList({ posts }: AdminPostListProps) {
         return currentPosts.filter((post) => !action.ids.has(post.id));
       }
 
-      return currentPosts.map((post) =>
-        action.ids.has(post.id) ? { ...post, status: action.status } : post,
-      );
+      // Server results already include the search/status filter. Only project the
+      // pending mutation so a changed row can leave its current status tab.
+      return currentPosts
+        .map((post) =>
+          action.ids.has(post.id) ? { ...post, status: action.status } : post,
+        )
+        .filter((post) => status === "all" || post.status === status);
     },
   );
   const [isPending, startTransition] = useTransition();
-  const [query, setQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"all" | PostStatus>("all");
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const selectionScope = JSON.stringify([
+    query,
+    status,
+    posts.map((p) => p.id),
+  ]);
+  const [selection, setSelection] = useState({
+    scope: selectionScope,
+    ids: new Set<string>(),
+  });
+  if (selection.scope !== selectionScope) {
+    setSelection({ scope: selectionScope, ids: new Set() });
+  }
+  const selectedIds =
+    selection.scope === selectionScope ? selection.ids : new Set<string>();
+  const setSelectedIds = (ids: Set<string>) =>
+    setSelection({ scope: selectionScope, ids });
 
   const tabs: { value: "all" | PostStatus; label: string; count: number }[] = [
-    { value: "all", label: "全部", count: optimisticPosts.length },
+    { value: "all", label: "全部", count: counts.all },
     {
       value: "published",
       label: "已发布",
-      count: optimisticPosts.filter((p) => p.status === "published").length,
+      count: counts.published,
     },
     {
       value: "draft",
       label: "草稿",
-      count: optimisticPosts.filter((p) => p.status === "draft").length,
+      count: counts.draft,
+    },
+    {
+      value: "scheduled",
+      label: "已计划",
+      count: counts.scheduled,
     },
     {
       value: "archived",
       label: "已归档",
-      count: optimisticPosts.filter((p) => p.status === "archived").length,
+      count: counts.archived,
     },
   ];
 
-  const filteredPosts = optimisticPosts.filter((post) => {
-    const matchesSearch =
-      post.title.toLowerCase().includes(query.toLowerCase()) ||
-      post.tags.some((t) =>
-        t.name.toLowerCase().includes(query.toLowerCase()),
-      ) ||
-      (post.excerpt &&
-        post.excerpt.toLowerCase().includes(query.toLowerCase()));
-
-    const matchesTab = activeTab === "all" || post.status === activeTab;
-
-    return matchesSearch && matchesTab;
-  });
+  const { selected: visibleSelection, allSelected: allVisibleSelected } =
+    getBatchSelection(optimisticPosts, selectedIds);
 
   const toggleSelectAll = () => {
-    if (selectedIds.size === filteredPosts.length) {
+    if (allVisibleSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(filteredPosts.map((p) => p.id)));
+      setSelectedIds(new Set(optimisticPosts.map((p) => p.id)));
     }
   };
 
@@ -117,11 +145,17 @@ export function AdminPostList({ posts }: AdminPostListProps) {
   };
 
   const handleBatchAction = (action: "publish" | "archive" | "delete") => {
-    if (selectedIds.size === 0) return;
+    if (visibleSelection.length === 0) return;
+    if (
+      action === "delete" &&
+      !window.confirm(`确认永久删除这 ${visibleSelection.length} 篇文章？
+${visibleSelection.map((post) => post.title).join("\n")}`)
+    )
+      return;
 
     startTransition(async () => {
       try {
-        const ids = Array.from(selectedIds);
+        const ids = visibleSelection.map((post) => post.id);
         const idSet = new Set(ids);
 
         if (action === "delete") {
@@ -129,7 +163,7 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           setSelectedIds(new Set());
           const result = await batchDeletePosts(ids);
           if (!result.success) throw new Error(result.error);
-          toast.success(`\u5df2\u5220\u9664 ${ids.length} \u7bc7\u6587\u7ae0`);
+          toast.success(`已删除 ${result.count} 篇文章`);
         } else {
           const status = action === "publish" ? "published" : "archived";
           applyOptimisticPosts({ type: "status", ids: idSet, status });
@@ -138,8 +172,8 @@ export function AdminPostList({ posts }: AdminPostListProps) {
           if (!result.success) throw new Error(result.error);
           toast.success(
             action === "publish"
-              ? `\u5df2\u53d1\u5e03 ${ids.length} \u7bc7\u6587\u7ae0`
-              : `\u5df2\u5f52\u6863 ${ids.length} \u7bc7\u6587\u7ae0`,
+              ? `已发布 ${result.count} 篇文章`
+              : `已归档 ${result.count} 篇文章`,
           );
         }
         router.refresh();
@@ -154,64 +188,81 @@ export function AdminPostList({ posts }: AdminPostListProps) {
     <div className="space-y-4">
       {/* Search & Filters Row */}
       <div className="admin-panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative min-w-0 flex-1 sm:max-w-xl">
+        <form
+          action="/admin"
+          method="get"
+          onSubmit={() => setSelectedIds(new Set())}
+          className="relative min-w-0 flex-1 sm:max-w-xl"
+          aria-label="搜索文章"
+        >
           <SearchIcon className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/55" />
+          {status !== "all" && (
+            <input type="hidden" name="status" value={status} />
+          )}
           <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            key={`${query}:${status}`}
+            type="search"
+            name="q"
+            defaultValue={query}
+            aria-label="搜索文章标题、摘要或标签"
             placeholder="搜索文章标题、摘要或标签..."
             className="h-10 w-full rounded-lg border-border bg-background pl-10 text-sm font-sans shadow-none"
           />
-        </div>
+          <button type="submit" className="sr-only">
+            搜索
+          </button>
+        </form>
 
         <div className="admin-tabs shrink-0 overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {tabs.map((tab) => (
-            <button
-              type="button"
+            <Link
               key={tab.value}
-              onClick={() => setActiveTab(tab.value)}
+              href={filterUrl(query, tab.value)}
+              onClick={() => setSelectedIds(new Set())}
+              aria-label={`${tab.label} ${tab.count}`}
+              aria-current={status === tab.value ? "page" : undefined}
               className={cn(
                 "admin-tab flex h-8 shrink-0 items-center gap-1.5",
-                activeTab === tab.value ? "admin-tab-active" : "",
+                status === tab.value ? "admin-tab-active" : "",
               )}
             >
               <span>{tab.label}</span>
               <span
                 className={cn(
                   "rounded-full px-1.5 text-[10px] leading-4",
-                  activeTab === tab.value
+                  status === tab.value
                     ? "bg-muted text-foreground"
                     : "bg-background text-muted-foreground",
                 )}
               >
                 {tab.count}
               </span>
-            </button>
+            </Link>
           ))}
         </div>
       </div>
 
       {/* Posts Table */}
-      {filteredPosts.length === 0 ? (
+      {optimisticPosts.length === 0 ? (
         <div className="admin-empty py-16">
           <FileText className="h-10 w-10 text-muted-foreground/30 mb-3" />
           <p className="text-sm text-muted-foreground font-medium">
             没有找到符合条件的文章
           </p>
           {query && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
+            <Link
+              href={filterUrl("", status)}
+              onClick={() => setSelectedIds(new Set())}
               className="mt-2 text-xs text-primary hover:underline"
             >
               清除搜索条件
-            </button>
+            </Link>
           )}
         </div>
       ) : (
         <div className="admin-panel overflow-hidden">
-          <div>
-            <table className="w-full table-fixed border-collapse text-left">
+          <div className="max-w-full overflow-x-auto">
+            <table className="w-full min-w-[48rem] table-fixed border-collapse text-left">
               <colgroup>
                 <col className="w-12" />
                 <col />
@@ -228,20 +279,18 @@ export function AdminPostList({ posts }: AdminPostListProps) {
                       onClick={toggleSelectAll}
                       className={cn(
                         "inline-flex h-4 w-4 items-center justify-center rounded border-2 align-middle transition-all cursor-pointer",
-                        selectedIds.size === filteredPosts.length &&
-                          filteredPosts.length > 0
+                        allVisibleSelected
                           ? "bg-primary border-primary text-primary-foreground"
                           : "border-border hover:border-foreground/40",
                       )}
                       aria-label="全选文章"
                     >
-                      {selectedIds.size === filteredPosts.length &&
-                        filteredPosts.length > 0 && (
-                          <CheckSquare className="h-3 w-3" />
-                        )}
+                      {allVisibleSelected && (
+                        <CheckSquare className="h-3 w-3" />
+                      )}
                     </button>
                   </th>
-                  {selectedIds.size > 0 ? (
+                  {visibleSelection.length > 0 ? (
                     <th colSpan={5} className="h-14 px-3 py-0 align-middle">
                       <div className="flex items-center gap-3">
                         <button
@@ -253,7 +302,7 @@ export function AdminPostList({ posts }: AdminPostListProps) {
                           <X className="h-4 w-4" />
                         </button>
                         <span className="text-sm font-medium text-foreground">
-                          已选 {selectedIds.size} 篇
+                          已选 {visibleSelection.length} 篇
                         </span>
                         <div className="flex-1" />
                         <Button
@@ -310,7 +359,7 @@ export function AdminPostList({ posts }: AdminPostListProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredPosts.map((post) => (
+                {optimisticPosts.map((post) => (
                   <tr
                     key={post.id}
                     className="group h-[72px] transition-colors hover:bg-muted/25"

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/admin-auth";
-import { createQuietPressExport } from "@/lib/migration/export";
+import {
+  createQuietPressExport,
+  ExportSizeError,
+} from "@/lib/migration/export";
 import { apiError, apiInternalError, withApiRoute } from "@/lib/api-response";
 import { logAdminAction } from "@/lib/audit-log";
 import { enforceAdminRateLimit } from "@/lib/admin-rate-limit";
@@ -23,7 +26,7 @@ export const GET = withApiRoute("admin.migration.export.GET", async () => {
 
   try {
     const data = await createQuietPressExport(session.supabase);
-    const body = JSON.stringify(data, null, 2);
+    const body = JSON.stringify(data);
 
     await logAdminAction(session.supabase, {
       action: "migration.export",
@@ -39,12 +42,20 @@ export const GET = withApiRoute("admin.migration.export.GET", async () => {
     return new NextResponse(body, {
       status: 200,
       headers: {
+        "X-QuietPress-Media-Library": data.meta.media_library ?? "complete",
+        "Cache-Control": "private, no-store",
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition":
           'attachment; filename="quietpress-export-v1.json"',
       },
     });
   } catch (error) {
-    return apiInternalError("MIGRATION_EXPORT_FAILED", error);
+    if (error instanceof ExportSizeError)
+      return apiError("EXPORT_TOO_LARGE", error.message, 413);
+    return apiInternalError(
+      "MIGRATION_EXPORT_FAILED",
+      error,
+      "无法导出完整内容。请检查数据库和媒体存储连接后重试。",
+    );
   }
 });

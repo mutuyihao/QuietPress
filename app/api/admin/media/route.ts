@@ -12,6 +12,7 @@ import { validateSameOriginRequest } from "@/lib/csrf";
 import { logAdminAction } from "@/lib/audit-log";
 import { enforceAdminRateLimit } from "@/lib/admin-rate-limit";
 import { readJsonObject } from "@/lib/api-request";
+import { InvalidMediaCursorError } from "@/lib/storage/pagination";
 
 const MAX_MEDIA_QUERY_LENGTH = 100;
 const MEDIA_KINDS = ["all", "image"] as const;
@@ -60,6 +61,20 @@ export const GET = withApiRoute(
       const { searchParams } = request.nextUrl;
       const query = parseMediaQuery(searchParams.get("q"));
       const kind = parseMediaKind(searchParams.get("kind"));
+      const limitText = searchParams.get("limit");
+      const limit = limitText === null ? 24 : Number(limitText);
+      const cursor = searchParams.get("cursor") || undefined;
+      if (
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 100 ||
+        (cursor && cursor.length > 16_384)
+      )
+        return apiError(
+          "INVALID_PAGINATION",
+          "limit must be between 1 and 100 and cursor must be valid",
+          400,
+        );
 
       if (query === null) {
         return apiError(
@@ -77,7 +92,12 @@ export const GET = withApiRoute(
         session.supabase,
       );
 
-      if (!provider.listFiles) {
+      if (searchParams.get("usage") === "1") {
+        const usage = await getStorageDashboard(settings);
+        return apiOk({ provider: providerName, usage });
+      }
+
+      if (!provider.listFilesPage) {
         return apiError(
           "MEDIA_LIST_UNSUPPORTED",
           "Current storage provider does not support media listing",
@@ -85,24 +105,11 @@ export const GET = withApiRoute(
         );
       }
 
-      let files = await provider.listFiles();
-
-      if (kind === "image") {
-        files = files.filter((file) => file.contentType?.startsWith("image/"));
-      }
-
-      if (query) {
-        files = files.filter(
-          (file) =>
-            file.path.toLowerCase().includes(query) ||
-            file.name.toLowerCase().includes(query),
-        );
-      }
-
-      const usage = await getStorageDashboard(settings);
-
-      return apiOk({ provider: providerName, files, usage });
+      const page = await provider.listFilesPage({ limit, cursor, query, kind });
+      return apiOk({ provider: providerName, ...page });
     } catch (err) {
+      if (err instanceof InvalidMediaCursorError)
+        return apiError("INVALID_MEDIA_CURSOR", err.message, 400);
       return apiInternalError("MEDIA_LOAD_FAILED", err);
     }
   },

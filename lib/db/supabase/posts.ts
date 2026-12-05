@@ -1,20 +1,82 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { ArchivePost, PostStatus, PostWithTags, Tag } from "@/lib/types";
+import type { DataClient } from "@/lib/db/data-client";
 import type {
+  ArchivePost,
+  PostStatus,
+  PostWithTags,
+  PostSummary,
+  PostSummaryTag,
+  SearchPostResult,
+  SitemapEntry,
+  Tag,
+} from "@/lib/types";
+import { POST_SUMMARY_SELECT } from "@/lib/db/post-projections";
+export { POST_SUMMARY_SELECT } from "@/lib/db/post-projections";
+import type {
+  ChangedPost,
   PostRepository,
   CreatePostInput,
   UpdatePostInput,
   PaginatedResult,
+  AdminPostFilters,
+  AdminPostPage,
 } from "../types";
 import { getRouteSegmentVariants } from "@/lib/route-segments";
 import { slugify } from "@/lib/blog-utils";
 import { normalizePostSlugBase } from "@/lib/post-slugs";
 import { logger } from "@/lib/logger";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  PostWriteError,
+  normalizePostWriteUuid,
+  type PostWriteErrorCode,
+  type CreatePostWriteOptions,
+  type PostWriteResult,
+  type UpdatePostWriteOptions,
+} from "@/lib/post-write";
 
 export const POST_WITH_TAGS_SELECT = "*, post_tags(tags(*))";
 const PUBLIC_ARCHIVE_PAGE_SIZE = 1000;
 
 type PostRow = Omit<PostWithTags, "tags">;
+
+function parsePostWriteResult(
+  data: unknown,
+  expectedPostId?: string,
+): PostWriteResult {
+  const result =
+    data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  if (
+    result?.ok === false &&
+    typeof result.code === "string" &&
+    ["POST_CONFLICT", "POST_NOT_FOUND", "REQUEST_ID_REUSED"].includes(
+      result.code,
+    )
+  )
+    throw new PostWriteError(result.code as PostWriteErrorCode);
+  if (
+    result?.ok !== true ||
+    typeof result.postId !== "string" ||
+    (expectedPostId !== undefined &&
+      normalizePostWriteUuid(result.postId) !== expectedPostId) ||
+    typeof result.slug !== "string" ||
+    typeof result.contentVersion !== "string" ||
+    !result.contentVersion ||
+    typeof result.replayed !== "boolean"
+  )
+    throw new Error("Invalid post save response");
+  return {
+    id: normalizePostWriteUuid(result.postId),
+    slug: result.slug,
+    contentVersion: normalizePostWriteUuid(result.contentVersion),
+    replayed: result.replayed,
+  };
+}
+
+function validateRequestHash(value: string): string {
+  if (!/^[a-f0-9]{64}$/.test(value))
+    throw new Error("Invalid post request hash");
+  return value;
+}
 
 interface PostTagRow {
   post_id: string;
@@ -25,8 +87,8 @@ export interface NestedPostRow extends PostRow {
   post_tags?: PostTagRow[] | null;
 }
 
-interface PostTagWithPostRow {
-  posts?: NestedPostRow | NestedPostRow[] | null;
+export interface NestedPostSummaryRow extends Omit<PostSummary, "tags"> {
+  post_tags?: { tags?: PostSummaryTag | PostSummaryTag[] | null }[] | null;
 }
 
 interface SlugRedirectRow {
@@ -74,14 +136,16 @@ function quotePostgrestFilterValue(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function getNestedTags(value: unknown): Tag[] {
+function getNestedTags<T extends PostSummaryTag>(
+  value: { tags?: T | T[] | null }[] | null | undefined,
+): T[] {
   if (!Array.isArray(value)) return [];
 
-  const tags: Tag[] = [];
+  const tags: T[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
 
-    const nested = (item as PostTagRow).tags;
+    const nested = item.tags;
     if (Array.isArray(nested)) {
       for (const tag of nested) {
         if (tag) tags.push(tag);
@@ -102,87 +166,88 @@ export function mapNestedPost(post: NestedPostRow): PostWithTags {
   } as PostWithTags;
 }
 
-function getEmbeddedPost(row: PostTagWithPostRow): NestedPostRow | null {
-  const post = row.posts;
-  return Array.isArray(post) ? (post[0] ?? null) : (post ?? null);
+export function mapNestedPostSummary(post: NestedPostSummaryRow): PostSummary {
+  return {
+    id: post.id,
+    title: post.title,
+    slug: post.slug,
+    excerpt: post.excerpt,
+    status: post.status,
+    reading_time_minutes: post.reading_time_minutes,
+    views_count: post.views_count,
+    published_at: post.published_at,
+    created_at: post.created_at,
+    updated_at: post.updated_at,
+    ...(post.content_version === undefined
+      ? {}
+      : { content_version: post.content_version }),
+    tags: getNestedTags(post.post_tags).map(({ id, name, slug }) => ({
+      id,
+      name,
+      slug,
+    })),
+  };
 }
 
 async function attachTags(
-  supabase: SupabaseClient,
-  posts: PostRow[],
-): Promise<PostWithTags[]> {
+  supabase: DataClient,
+  posts: Omit<SearchPostResult, "tags">[],
+): Promise<SearchPostResult[]> {
   if (posts.length === 0) return [];
 
   const postIds = posts.map((p) => p.id as string);
 
-  const { data: allPostTags } = await supabase
+  const { data: allPostTags, error } = await supabase
     .from("post_tags")
-    .select("post_id, tags(*)")
+    .select("post_id, tags(id,name,slug)")
     .in("post_id", postIds);
 
-  const postTagsMap = new Map<string, Tag[]>();
+  if (error) throw new Error(error.message);
+  const postTagsMap = new Map<string, PostSummaryTag[]>();
   if (allPostTags) {
-    allPostTags.forEach((pt: PostTagRow) => {
+    allPostTags.forEach((pt) => {
       const tag = Array.isArray(pt.tags) ? pt.tags[0] : pt.tags;
       if (tag) {
         const arr = postTagsMap.get(pt.post_id) || [];
-        arr.push(tag);
+        arr.push({ id: tag.id, name: tag.name, slug: tag.slug });
         postTagsMap.set(pt.post_id, arr);
       }
     });
   }
 
   return posts.map((post) => ({
-    ...post,
+    id: post.id,
+    title: post.title,
+    slug: post.slug,
+    excerpt: post.excerpt,
+    published_at: post.published_at,
+    created_at: post.created_at,
     tags: postTagsMap.get(post.id) || [],
   }));
 }
 
 export class SupabasePostRepository implements PostRepository {
-  constructor(private supabase: SupabaseClient) {}
-
-  private async getPostByIdInternal(
-    id: string,
-    publishedOnly: boolean,
-  ): Promise<PostWithTags | null> {
-    let request = this.supabase
-      .from("posts")
-      .select(POST_WITH_TAGS_SELECT)
-      .eq("id", id);
-
-    if (publishedOnly) {
-      request = request
-        .eq("status", "published")
-        .lte("published_at", new Date().toISOString());
-    }
-
-    const { data: post, error } = await request.maybeSingle();
-    if (error || !post) return null;
-    return mapNestedPost(post);
-  }
+  constructor(private supabase: DataClient) {}
 
   private async getPostBySlugVariants(
     slugVariants: string[],
     publishedOnly: boolean,
   ): Promise<PostWithTags | null> {
-    for (const slugVariant of slugVariants) {
-      let request = this.supabase
-        .from("posts")
-        .select(POST_WITH_TAGS_SELECT)
-        .eq("slug", slugVariant);
-
-      if (publishedOnly) {
-        request = request
-          .eq("status", "published")
-          .lte("published_at", new Date().toISOString());
-      }
-
-      const { data: post, error } = await request.maybeSingle();
-
-      if (error) continue;
+    let request = this.supabase
+      .from("posts")
+      .select(POST_WITH_TAGS_SELECT)
+      .in("slug", slugVariants);
+    if (publishedOnly)
+      request = request
+        .eq("status", "published")
+        .lte("published_at", new Date().toISOString());
+    const { data, error } = await request;
+    if (error) throw new Error(error.message);
+    const postsBySlug = new Map((data ?? []).map((post) => [post.slug, post]));
+    for (const variant of slugVariants) {
+      const post = postsBySlug.get(variant);
       if (post) return mapNestedPost(post);
     }
-
     return null;
   }
 
@@ -190,24 +255,37 @@ export class SupabasePostRepository implements PostRepository {
     slugVariants: string[],
     publishedOnly: boolean,
   ): Promise<PostWithTags | null> {
-    for (const slugVariant of slugVariants) {
-      const { data: redirect, error } = await this.supabase
-        .from("post_slug_redirects")
-        .select("post_id, slug")
-        .eq("slug", slugVariant)
-        .maybeSingle();
-
-      if (error || !redirect) continue;
-
-      const postId = (redirect as SlugRedirectRow).post_id;
-      const post = await this.getPostByIdInternal(postId, publishedOnly);
-      if (post) return post;
+    const { data: redirects, error } = await this.supabase
+      .from("post_slug_redirects")
+      .select("post_id,slug")
+      .in("slug", slugVariants);
+    if (error) throw new Error(error.message);
+    if (!redirects?.length) return null;
+    const redirectsBySlug = new Map(
+      redirects.map((row: SlugRedirectRow) => [row.slug, row.post_id]),
+    );
+    let request = this.supabase
+      .from("posts")
+      .select(POST_WITH_TAGS_SELECT)
+      .in("id", [
+        ...new Set(redirects.map((row: SlugRedirectRow) => row.post_id)),
+      ]);
+    if (publishedOnly)
+      request = request
+        .eq("status", "published")
+        .lte("published_at", new Date().toISOString());
+    const { data: posts, error: postError } = await request;
+    if (postError) throw new Error(postError.message);
+    const postsById = new Map((posts ?? []).map((post) => [post.id, post]));
+    for (const variant of slugVariants) {
+      const id = redirectsBySlug.get(variant);
+      const post = id && postsById.get(id);
+      if (post) return mapNestedPost(post);
     }
-
     return null;
   }
 
-  async list(page = 1, pageSize = 10): Promise<PaginatedResult<PostWithTags>> {
+  async list(page = 1, pageSize = 10): Promise<PaginatedResult<PostSummary>> {
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
     const now = new Date().toISOString();
@@ -218,19 +296,21 @@ export class SupabasePostRepository implements PostRepository {
       error,
     } = await this.supabase
       .from("posts")
-      .select(POST_WITH_TAGS_SELECT, { count: "exact" })
+      .select(POST_SUMMARY_SELECT, { count: "exact" })
       .eq("status", "published")
       .lte("published_at", now)
       .order("published_at", { ascending: false })
+      .order("id", { ascending: false })
       .range(from, to);
 
-    if (error || !posts) {
+    if (error) throw new Error(error.message);
+    if (!posts) {
       return { items: [], total: 0, page, pageSize, totalPages: 0 };
     }
 
     const total = count ?? posts.length;
     return {
-      items: posts.map((post) => mapNestedPost(post)),
+      items: posts.map((post) => mapNestedPostSummary(post)),
       total,
       page,
       pageSize,
@@ -244,7 +324,8 @@ export class SupabasePostRepository implements PostRepository {
       .select(POST_WITH_TAGS_SELECT)
       .order("updated_at", { ascending: false });
 
-    if (error || !posts) return [];
+    if (error) throw new Error(error.message);
+    if (!posts) return [];
     return posts.map((post) => mapNestedPost(post));
   }
 
@@ -262,13 +343,47 @@ export class SupabasePostRepository implements PostRepository {
         .order("published_at", { ascending: false })
         .range(from, to);
 
-      if (error || !posts) return [];
+      if (error) throw new Error(error.message);
+      if (!posts) return [];
 
       archivePosts.push(...posts.filter(isArchivePost));
       if (posts.length < PUBLIC_ARCHIVE_PAGE_SIZE) break;
     }
 
     return archivePosts;
+  }
+
+  async listSitemap(): Promise<SitemapEntry[]> {
+    const now = new Date().toISOString();
+    const entries: SitemapEntry[] = [];
+    let afterId: string | undefined;
+    for (;;) {
+      let request = this.supabase
+        .from("posts")
+        .select("id,slug,updated_at")
+        .eq("status", "published")
+        .lte("published_at", now)
+        .order("id", { ascending: true })
+        .limit(PUBLIC_ARCHIVE_PAGE_SIZE);
+      if (afterId !== undefined) request = request.gt("id", afterId);
+      const { data, error } = await request;
+      if (error) throw new Error(error.message);
+      if (!data?.length) break;
+      for (const row of data) {
+        if (
+          typeof row.id !== "string" ||
+          typeof row.slug !== "string" ||
+          typeof row.updated_at !== "string"
+        )
+          throw new Error("Invalid sitemap entry");
+        entries.push({ slug: row.slug, updated_at: row.updated_at });
+      }
+      const nextId = data.at(-1)!.id as string;
+      if (nextId === afterId) throw new Error("Invalid sitemap cursor");
+      afterId = nextId;
+      if (data.length < PUBLIC_ARCHIVE_PAGE_SIZE) break;
+    }
+    return entries;
   }
 
   async listPublishedSlugs(): Promise<string[]> {
@@ -280,7 +395,8 @@ export class SupabasePostRepository implements PostRepository {
       .order("published_at", { ascending: false })
       .limit(1000);
 
-    if (error || !data) return [];
+    if (error) throw new Error(error.message);
+    if (!data) return [];
     return data
       .map((row) => row.slug)
       .filter((slug): slug is string => typeof slug === "string");
@@ -289,39 +405,46 @@ export class SupabasePostRepository implements PostRepository {
   async listAdmin(
     page = 1,
     pageSize = 50,
-  ): Promise<PaginatedResult<PostWithTags>> {
-    const safePage = Math.max(1, page);
-    const safePageSize = Math.min(Math.max(pageSize, 1), 100);
-    const from = (safePage - 1) * safePageSize;
-    const to = from + safePageSize - 1;
-
-    const {
-      data: posts,
-      count,
-      error,
-    } = await this.supabase
-      .from("posts")
-      .select(POST_WITH_TAGS_SELECT, { count: "exact" })
-      .order("updated_at", { ascending: false })
-      .range(from, to);
-
-    if (error || !posts) {
-      return {
-        items: [],
-        total: 0,
-        page: safePage,
-        pageSize: safePageSize,
-        totalPages: 0,
-      };
-    }
-
-    const total = count ?? posts.length;
+    filters: AdminPostFilters = {},
+  ): Promise<AdminPostPage> {
+    const safePage = Number.isFinite(page)
+      ? Math.min(Math.max(1, Math.trunc(page)), 2_147_483_647)
+      : 1;
+    const safePageSize = Number.isFinite(pageSize)
+      ? Math.min(Math.max(Math.trunc(pageSize), 1), 100)
+      : 50;
+    const query = (filters.query ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    const { data, error } = await this.supabase.rpc("quietpress_admin_posts", {
+      search_query: query,
+      filter_status: filters.status ?? "all",
+      page_number: safePage,
+      page_size: safePageSize,
+    });
+    if (error) throw new Error(error.message);
+    if (
+      !data ||
+      !Array.isArray(data.items) ||
+      !data.statusCounts ||
+      !Number.isSafeInteger(data.total) ||
+      data.total < 0 ||
+      !["all", "draft", "scheduled", "published", "archived"].every(
+        (status) =>
+          Number.isSafeInteger(data.statusCounts[status]) &&
+          data.statusCounts[status] >= 0,
+      )
+    )
+      throw new Error("Invalid admin post query response");
+    const total = data.total as number;
     return {
-      items: posts.map((post) => mapNestedPost(post)),
+      items: (data.items as NestedPostSummaryRow[]).map(mapNestedPostSummary),
       total,
       page: safePage,
       pageSize: safePageSize,
       totalPages: Math.ceil(total / safePageSize),
+      statusCounts: data.statusCounts as AdminPostPage["statusCounts"],
     };
   }
 
@@ -341,12 +464,12 @@ export class SupabasePostRepository implements PostRepository {
     }
 
     const { data, error } = await query;
-    const postSlugs =
-      error || !data
-        ? []
-        : data
-            .map((row) => row.slug)
-            .filter((slug): slug is string => typeof slug === "string");
+    if (error) throw new Error(error.message);
+    const postSlugs = !data
+      ? []
+      : data
+          .map((row) => row.slug)
+          .filter((slug): slug is string => typeof slug === "string");
 
     let redirectQuery = this.supabase
       .from("post_slug_redirects")
@@ -358,7 +481,8 @@ export class SupabasePostRepository implements PostRepository {
       redirectQuery = redirectQuery.neq("post_id", excludingId);
     }
 
-    const { data: redirects } = await redirectQuery;
+    const { data: redirects, error: redirectError } = await redirectQuery;
+    if (redirectError) throw new Error(redirectError.message);
     const redirectSlugs = (redirects || [])
       .map((row) => row.slug)
       .filter((slug): slug is string => typeof slug === "string");
@@ -389,61 +513,61 @@ export class SupabasePostRepository implements PostRepository {
       .from("posts")
       .select(POST_WITH_TAGS_SELECT)
       .eq("id", id)
-      .single();
+      .maybeSingle();
 
-    if (error || !post) return null;
+    if (error) throw new Error(error.message);
+    if (!post) return null;
 
     return mapNestedPost(post);
   }
 
-  async listByTag(tagSlug: string): Promise<PostWithTags[]> {
+  async listByTag(
+    tagSlug: string,
+    page = 1,
+    pageSize = 10,
+  ): Promise<PaginatedResult<PostSummary>> {
+    const safePageSize = Number.isSafeInteger(pageSize)
+      ? Math.min(Math.max(pageSize, 1), 100)
+      : 10;
+    const safePage = Number.isSafeInteger(page)
+      ? Math.min(Math.max(page, 1), 2_147_483_647)
+      : 1;
     const tagSlugVariants = getRouteSegmentVariants(tagSlug);
-    let tag: Tag | null = null;
-
-    for (const tagSlugVariant of tagSlugVariants) {
-      const { data } = await this.supabase
-        .from("tags")
-        .select("*")
-        .eq("slug", tagSlugVariant)
-        .maybeSingle();
-
-      if (data) {
-        tag = data;
-        break;
-      }
-    }
-
-    if (!tag) return [];
-
-    const { data: rows } = await this.supabase
-      .from("post_tags")
-      .select("posts!inner(*, post_tags(tags(*)))")
-      .eq("tag_id", tag.id)
-      .eq("posts.status", "published")
-      .lte("posts.published_at", new Date().toISOString())
-      .limit(200);
-
-    if (!rows) return [];
-
-    return rows
-      .map((row) => getEmbeddedPost(row))
-      .filter((post): post is NestedPostRow => Boolean(post))
-      .map((post) => mapNestedPost(post))
-      .sort(
-        (a, b) =>
-          new Date(b.published_at || 0).getTime() -
-          new Date(a.published_at || 0).getTime(),
-      );
+    const { data, error } = await this.supabase.rpc("quietpress_posts_by_tag", {
+      tag_slugs: tagSlugVariants,
+      page_number: safePage,
+      page_size: safePageSize,
+    });
+    if (error) throw new Error(error.message);
+    if (
+      !data ||
+      !Array.isArray(data.items) ||
+      !Number.isSafeInteger(data.total) ||
+      data.total < 0
+    )
+      throw new Error("Invalid tag post query response");
+    const items = (data.items as NestedPostSummaryRow[]).map(
+      mapNestedPostSummary,
+    );
+    const total = data.total as number;
+    return {
+      items,
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+      totalPages: Math.ceil(total / safePageSize),
+    };
   }
 
-  async search(query: string): Promise<PostWithTags[]> {
+  async search(query: string): Promise<SearchPostResult[]> {
     const normalized = query.replace(/\s+/g, " ").trim().slice(0, 200);
     const { data: posts, error } = await this.supabase.rpc("search_posts", {
       search_query: normalized,
       limit_count: 20,
     });
 
-    if (error || !posts) return [];
+    if (error) throw new Error(error.message);
+    if (!posts) return [];
     return attachTags(this.supabase, posts);
   }
 
@@ -451,14 +575,15 @@ export class SupabasePostRepository implements PostRepository {
     query: string,
     status: PostStatus | "all" = "all",
     limit = 20,
-  ): Promise<PostWithTags[]> {
+  ): Promise<PostSummary[]> {
     const normalized = query.replace(/\s+/g, " ").trim().slice(0, 200);
     const safeLimit = Math.min(Math.max(limit, 1), 100);
 
     let request = this.supabase
       .from("posts")
-      .select(POST_WITH_TAGS_SELECT)
+      .select(POST_SUMMARY_SELECT)
       .order("updated_at", { ascending: false })
+      .order("id", { ascending: false })
       .limit(safeLimit);
 
     if (status && status !== "all") {
@@ -480,102 +605,141 @@ export class SupabasePostRepository implements PostRepository {
     }
 
     const { data: posts, error } = await request;
-    if (error || !posts) return [];
-    return posts.map((post) => mapNestedPost(post));
-  }
-
-  async create(input: CreatePostInput): Promise<{ id: string }> {
-    const { tagIds, ...postData } = input;
-
-    const { data: post, error } = await this.supabase
-      .from("posts")
-      .insert({
-        title: postData.title,
-        slug: postData.slug,
-        excerpt: postData.excerpt,
-        content_markdown: postData.contentMarkdown,
-        cover_image_url: postData.coverImageUrl,
-        status: postData.status,
-        seo_title: postData.seoTitle,
-        seo_description: postData.seoDescription,
-        canonical_url: postData.canonicalUrl,
-        noindex: postData.noindex,
-        reading_time_minutes: postData.readingTimeMinutes,
-        published_at: postData.publishedAt,
-        author_id: postData.authorId,
-      })
-      .select()
-      .single();
-
     if (error) throw new Error(error.message);
-
-    if (tagIds.length > 0) {
-      await this.supabase
-        .from("post_tags")
-        .insert(tagIds.map((tagId) => ({ post_id: post.id, tag_id: tagId })));
-    }
-
-    return { id: post.id };
+    if (!posts) return [];
+    return posts.map(mapNestedPostSummary);
   }
 
-  async update(id: string, input: UpdatePostInput): Promise<void> {
-    const payload: PostUpdatePayload = {};
-
-    if (input.title !== undefined) payload.title = input.title;
-    if (input.slug !== undefined) payload.slug = input.slug;
-    if (input.excerpt !== undefined) payload.excerpt = input.excerpt;
-    if (input.contentMarkdown !== undefined)
-      payload.content_markdown = input.contentMarkdown;
-    if (input.coverImageUrl !== undefined)
-      payload.cover_image_url = input.coverImageUrl;
-    if (input.seoTitle !== undefined) payload.seo_title = input.seoTitle;
-    if (input.seoDescription !== undefined)
-      payload.seo_description = input.seoDescription;
-    if (input.canonicalUrl !== undefined)
-      payload.canonical_url = input.canonicalUrl;
-    if (input.noindex !== undefined) payload.noindex = input.noindex;
-    if (input.readingTimeMinutes !== undefined)
-      payload.reading_time_minutes = input.readingTimeMinutes;
-    if (input.status !== undefined) {
-      await this.updateStatus([id], input.status, payload);
-      return;
-    }
-
-    if (Object.keys(payload).length > 0) {
-      const { error } = await this.supabase
-        .from("posts")
-        .update(payload)
-        .eq("id", id);
-
-      if (error) throw new Error(error.message);
-    }
-  }
-
-  async addSlugRedirect(postId: string, slug: string): Promise<void> {
-    const normalizedSlug = slug.trim();
-    if (!normalizedSlug) return;
-
-    const { error } = await this.supabase.from("post_slug_redirects").upsert(
-      {
-        post_id: postId,
-        slug: normalizedSlug,
-      },
-      { onConflict: "slug", ignoreDuplicates: true },
+  async create(
+    input: CreatePostInput,
+    options?: CreatePostWriteOptions,
+  ): Promise<PostWriteResult> {
+    const requestId = normalizePostWriteUuid(
+      options?.requestId ?? randomUUID(),
     );
+    return this.persistEdit(
+      requestId,
+      input,
+      input.authorId,
+      input.tagIds,
+      true,
+      requestId,
+      null,
+      options?.requestHash,
+    );
+  }
 
+  async readWriteReceipt(
+    editorId: string,
+    requestId: string,
+    requestHash: string,
+  ): Promise<PostWriteResult | null> {
+    const { data, error } = await this.supabase.rpc(
+      "quietpress_post_write_receipt",
+      {
+        editor_id: normalizePostWriteUuid(editorId),
+        request_id: normalizePostWriteUuid(requestId),
+        request_hash: validateRequestHash(requestHash),
+      },
+    );
     if (error) throw new Error(error.message);
+    return data === null ? null : parsePostWriteResult(data);
+  }
+
+  async saveEdit(
+    id: string,
+    input: UpdatePostInput,
+    editorId: string,
+    tagIds: string[] | null,
+    options: UpdatePostWriteOptions,
+  ): Promise<PostWriteResult> {
+    if (!options?.expectedVersion || !options.requestId)
+      throw new Error(
+        "An explicit requestId and expectedVersion from the loaded post are required",
+      );
+    return this.persistEdit(
+      normalizePostWriteUuid(id),
+      input,
+      editorId,
+      tagIds,
+      false,
+      normalizePostWriteUuid(options.requestId),
+      normalizePostWriteUuid(options.expectedVersion),
+      options.requestHash,
+    );
+  }
+
+  private async persistEdit(
+    id: string,
+    input: UpdatePostInput,
+    editorId: string,
+    tagIds: string[] | null,
+    isNew: boolean,
+    requestId: string,
+    expectedVersion: string | null,
+    originalRequestHash?: string,
+  ): Promise<PostWriteResult> {
+    editorId = normalizePostWriteUuid(editorId);
+    const fields = Object.fromEntries(
+      Object.entries({
+        title: input.title,
+        slug: input.slug,
+        excerpt: input.excerpt,
+        content_markdown: input.contentMarkdown,
+        cover_image_url: input.coverImageUrl,
+        status: input.status,
+        seo_title: input.seoTitle,
+        seo_description: input.seoDescription,
+        canonical_url: input.canonicalUrl,
+        noindex: input.noindex,
+        reading_time_minutes: input.readingTimeMinutes,
+        published_at: input.publishedAt,
+      }).filter(([, value]) => value !== undefined),
+    );
+    const normalizedTags =
+      tagIds === null
+        ? null
+        : [...new Set(tagIds.map(normalizePostWriteUuid))].sort();
+    // Hash semantic editor input in a fixed order. Slugs are generated from the
+    // title and can differ on retry; publishing "now" must not change the key.
+    const requestHash =
+      originalRequestHash !== undefined
+        ? validateRequestHash(originalRequestHash)
+        : createHash("sha256")
+            .update(
+              JSON.stringify({
+                version: 1,
+                postId: id,
+                isNew,
+                expectedVersion,
+                editorId,
+                fields: Object.fromEntries(
+                  Object.entries(fields).filter(
+                    ([key]) =>
+                      (key !== "slug" || input.title === undefined) &&
+                      !(key === "published_at" && input.status === "published"),
+                  ),
+                ),
+                tagIds: normalizedTags,
+              }),
+            )
+            .digest("hex");
+    const { data, error } = await this.supabase.rpc("quietpress_save_post_v2", {
+      post_id: id,
+      post_fields: fields,
+      editor_id: editorId,
+      tag_ids: normalizedTags,
+      is_new: isNew,
+      request_id: requestId,
+      request_hash: requestHash,
+      expected_version: expectedVersion,
+    });
+    if (error) throw new Error(error.message);
+    return parsePostWriteResult(data, id);
   }
 
   async delete(id: string): Promise<{ slug: string | null }> {
-    const { data: post } = await this.supabase
-      .from("posts")
-      .select("slug")
-      .eq("id", id)
-      .single();
-
-    const { error } = await this.supabase.from("posts").delete().eq("id", id);
-
-    if (error) throw new Error(error.message);
+    const [post] = await this.deleteBatch([id]);
     return { slug: post?.slug ?? null };
   }
 
@@ -583,21 +747,29 @@ export class SupabasePostRepository implements PostRepository {
     ids: string[],
     status: PostStatus,
     fields: PostUpdatePayload = {},
-  ): Promise<void> {
-    if (ids.length === 0) return;
-    const { error } = await this.supabase.rpc("quietpress_update_post_status", {
-      post_ids: ids,
-      next_status: status,
-      post_fields: fields,
-    });
-
+  ): Promise<ChangedPost[]> {
+    if (ids.length === 0) return [];
+    const { data, error } = await this.supabase.rpc(
+      "quietpress_update_post_status_rows",
+      {
+        post_ids: ids,
+        next_status: status,
+        post_fields: fields,
+      },
+    );
     if (error) throw new Error(error.message);
+    return data ?? [];
   }
 
-  async deleteBatch(ids: string[]): Promise<void> {
-    const { error } = await this.supabase.from("posts").delete().in("id", ids);
-
+  async deleteBatch(ids: string[]): Promise<ChangedPost[]> {
+    if (!ids.length) return [];
+    const { data, error } = await this.supabase
+      .from("posts")
+      .delete()
+      .in("id", ids)
+      .select("id,slug");
     if (error) throw new Error(error.message);
+    return data ?? [];
   }
 
   async incrementViews(id: string): Promise<void> {
@@ -609,42 +781,14 @@ export class SupabasePostRepository implements PostRepository {
     }
   }
 
-  async setTags(postId: string, tagIds: string[]): Promise<void> {
-    await this.supabase.from("post_tags").delete().eq("post_id", postId);
-
-    if (tagIds.length > 0) {
-      await this.supabase
-        .from("post_tags")
-        .insert(tagIds.map((tagId) => ({ post_id: postId, tag_id: tagId })));
-    }
-  }
-
   async getSlug(id: string): Promise<string | null> {
-    const { data } = await this.supabase
+    const { data, error } = await this.supabase
       .from("posts")
       .select("slug")
       .eq("id", id)
-      .single();
+      .maybeSingle();
 
+    if (error) throw new Error(error.message);
     return data?.slug ?? null;
-  }
-
-  /** For revision saving — direct access needed beyond the PostRepository interface */
-  async saveRevision(
-    postId: string,
-    data: {
-      title: string;
-      contentMarkdown: string;
-      excerpt: string | null;
-      userId: string;
-    },
-  ): Promise<void> {
-    await this.supabase.from("post_revisions").insert({
-      post_id: postId,
-      title: data.title,
-      content_markdown: data.contentMarkdown,
-      excerpt: data.excerpt,
-      created_by: data.userId,
-    });
   }
 }

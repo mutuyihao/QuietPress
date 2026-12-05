@@ -6,6 +6,7 @@ import {
   listMcpTools,
   MCP_PROMPTS,
   McpScopeError,
+  McpToolArgumentError,
   readMcpResource,
 } from "@/lib/mcp/tools";
 import {
@@ -16,7 +17,8 @@ import {
 } from "@/lib/mcp/store";
 import { getMcpResourceUrl } from "@/lib/mcp/oauth";
 import { MCP_SCOPES } from "@/lib/mcp/scopes";
-import { createServiceClient } from "@/lib/supabase/service";
+import { getMcpStorageProvider } from "@/lib/storage/factory";
+import { createServiceDataClient } from "@/lib/db/service";
 import {
   checkRateLimitForRequest,
   checkRateLimitIdentifier,
@@ -24,11 +26,30 @@ import {
 import { getClientAddress, hashSensitiveValue } from "@/lib/privacy";
 import { withApiRoute } from "@/lib/api-response";
 import { logger } from "@/lib/logger";
+import { ZodError } from "zod";
+import { PostWriteError } from "@/lib/post-write";
+import {
+  MigrationImportUncertainError,
+  MigrationImportCleanupError,
+  MigrationImportRejectedError,
+  MigrationImportRequestReusedError,
+} from "@/lib/migration/import";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+
+async function recordMcpAudit(...args: Parameters<typeof insertMcpAuditLog>) {
+  try {
+    await insertMcpAuditLog(...args);
+  } catch (error) {
+    logger.error("mcp audit persistence failed", {
+      error,
+      requestId: args[1].requestId,
+    });
+  }
+}
 
 type JsonRpcId = string | number | null;
 
@@ -197,7 +218,7 @@ async function authenticate(
   const token = extractBearerToken(request);
   if (!token) return { response: unauthorized(request) };
 
-  const service = createServiceClient();
+  const service = createServiceDataClient();
   const enabled = await getMcpEnabled(service);
   if (!enabled) return { response: forbidden("Remote MCP is disabled.") };
 
@@ -238,12 +259,13 @@ async function handleRpc(
   access: McpAccessContext,
   requestId: string,
 ) {
-  const service = createServiceClient();
+  const service = createServiceDataClient(access.userId);
   const context = {
     access,
     blog: {
       supabase: service,
       userId: access.userId,
+      resolveStorage: getMcpStorageProvider,
     },
   };
 
@@ -286,7 +308,7 @@ async function handleRpc(
 
       try {
         const result = await callMcpTool(context, name, args);
-        await insertMcpAuditLog(service, {
+        await recordMcpAudit(service, {
           userId: access.userId,
           clientId: access.clientId,
           scopes: access.scopes,
@@ -308,7 +330,7 @@ async function handleRpc(
           ],
         });
       } catch (error) {
-        await insertMcpAuditLog(service, {
+        await recordMcpAudit(service, {
           userId: access.userId,
           clientId: access.clientId,
           scopes: access.scopes,
@@ -351,6 +373,34 @@ async function handleRpc(
       return rpcError(message.id, -32003, error.message, {
         requiredScopes: error.requiredScopes,
       });
+    }
+    if (error instanceof PostWriteError) {
+      return rpcError(message.id, -32009, error.message, { code: error.code });
+    }
+    if (error instanceof McpToolArgumentError) {
+      return rpcError(message.id, -32602, error.message, {
+        tool: error.toolName,
+        fields: error.fields,
+        issues: error.issues,
+      });
+    }
+    if (
+      error instanceof MigrationImportUncertainError ||
+      error instanceof MigrationImportCleanupError ||
+      error instanceof MigrationImportRejectedError ||
+      error instanceof MigrationImportRequestReusedError
+    ) {
+      return rpcError(message.id, -32010, error.message, { code: error.code });
+    }
+    if (error instanceof ZodError) {
+      return rpcError(
+        message.id,
+        -32602,
+        "Invalid arguments. Read the current tool schema and correct the listed fields before retrying.",
+        {
+          fields: error.issues.map((issue) => issue.path.join(".")),
+        },
+      );
     }
 
     logger.error("mcp request failed", {

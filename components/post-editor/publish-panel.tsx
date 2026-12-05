@@ -1,11 +1,12 @@
-import type { PostStatus } from "@/lib/types";
+import { formatDateTime } from "@/lib/date-format";
+import type { Post, PostStatus } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 
 interface PublishPanelProps {
   status: PostStatus;
   isPending: boolean;
-  hasPost: boolean;
+  post?: Pick<Post, "status" | "published_at">;
   showDelete: boolean;
   onStatusChange: (status: PostStatus) => void;
   onCancel: () => void;
@@ -16,7 +17,7 @@ interface PublishPanelProps {
 export function PublishPanel({
   status,
   isPending,
-  hasPost,
+  post,
   showDelete,
   onStatusChange,
   onCancel,
@@ -25,16 +26,7 @@ export function PublishPanel({
 }: PublishPanelProps) {
   return (
     <section className="admin-panel p-4">
-      <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-sm font-medium text-foreground">发布</h2>
-        <span className="text-xs text-muted-foreground">
-          {status === "published"
-            ? "已发布"
-            : status === "archived"
-              ? "已归档"
-              : "草稿"}
-        </span>
-      </div>
+      <h2 className="mb-4 text-sm font-medium text-foreground">发布</h2>
 
       <div className="space-y-2">
         <Label htmlFor="status">状态</Label>
@@ -45,9 +37,33 @@ export function PublishPanel({
           className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
         >
           <option value="draft">草稿</option>
+          {post?.status === "scheduled" && (
+            <option value="scheduled">已计划</option>
+          )}
           <option value="published">已发布</option>
           <option value="archived">已归档</option>
         </select>
+        {status === "scheduled" && (
+          <p className="text-xs text-muted-foreground">
+            {post?.published_at &&
+            Number.isFinite(Date.parse(post.published_at)) ? (
+              <>
+                计划时间{" "}
+                <time dateTime={post.published_at}>
+                  {formatDateTime(post.published_at, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                    timeZone: "UTC",
+                  })}{" "}
+                  UTC
+                </time>
+                ，到期后由定时任务发布。
+              </>
+            ) : (
+              "未设置计划时间。"
+            )}
+          </p>
+        )}
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2">
@@ -55,11 +71,11 @@ export function PublishPanel({
           取消
         </Button>
         <Button type="submit" disabled={isPending}>
-          {isPending ? "保存中..." : hasPost ? "更新" : "创建"}
+          {isPending ? "保存中..." : post ? "更新" : "创建"}
         </Button>
       </div>
 
-      {hasPost &&
+      {post &&
         (showDelete ? (
           <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
             <Button

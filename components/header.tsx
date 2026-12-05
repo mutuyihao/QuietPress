@@ -43,28 +43,23 @@ export function Header({ siteName }: HeaderProps) {
             {siteName}
           </Link>
 
-          <div className="hidden sm:flex items-center gap-4 sm:gap-6">
+          <div className="flex items-center gap-3 sm:gap-6">
             {NAV_ITEMS.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
-                className="nav-link text-[13px] tracking-wide uppercase text-muted-foreground transition-editorial hover:text-foreground"
+                className="nav-link hidden sm:inline text-[13px] tracking-wide uppercase text-muted-foreground transition-editorial hover:text-foreground"
               >
                 {item.label}
               </Link>
             ))}
             <Search />
             <ThemeToggle />
-          </div>
-
-          <div className="flex sm:hidden items-center gap-3">
-            <Search />
-            <ThemeToggle />
             <Sheet open={open} onOpenChange={setOpen}>
               <SheetTrigger asChild>
                 <button
                   type="button"
-                  className="p-1 text-muted-foreground hover:text-foreground transition-colors"
+                  className="p-1 text-muted-foreground hover:text-foreground transition-colors sm:hidden"
                   aria-label="打开导航菜单"
                 >
                   <MenuIcon className="size-5" />

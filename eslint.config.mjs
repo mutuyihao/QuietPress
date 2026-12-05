@@ -3,7 +3,12 @@ import nextTypeScript from "eslint-config-next/typescript";
 
 const eslintConfig = [
   {
-    ignores: [".next/**", "node_modules/**"],
+    ignores: [
+      ".next/**",
+      "node_modules/**",
+      ".quietpress-tools/**",
+      ".quietpress/**",
+    ],
   },
   ...nextCoreWebVitals,
   ...nextTypeScript,

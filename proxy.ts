@@ -1,5 +1,6 @@
 import { updateSession } from "@/lib/supabase/proxy";
-import { type NextRequest } from "next/server";
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
+import { NextResponse, type NextRequest } from "next/server";
 
 const isDev = process.env.NODE_ENV !== "production";
 
@@ -68,7 +69,54 @@ export function isProtectedPageRoute(pathname: string): boolean {
 }
 
 export async function proxy(request: NextRequest) {
-  if (!isProtectedPageRoute(request.nextUrl.pathname)) {
+  const path = request.nextUrl.pathname;
+  const installation = getInstallationConfig();
+  if (isReadOnlyPreview(installation)) {
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    const publicApis = ["/api/health", "/api/search", "/api/comments"];
+    const privateRoute =
+      /^\/(?:admin|auth|oauth|install|\.well-known)(?:\/|$)/.test(path) ||
+      (path.startsWith("/api/") && !publicApis.includes(path));
+    if (isRead && !privateRoute) return NextResponse.next();
+    return NextResponse.json(
+      {
+        ok: false,
+        error: { code: "READ_ONLY_PREVIEW", message: "此预览仅提供公开内容。" },
+      },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (!installation) {
+    if (
+      path === "/install" ||
+      path === "/api/install" ||
+      path === "/api/health"
+    )
+      return NextResponse.next();
+    if (
+      path.startsWith("/api/") ||
+      path.startsWith("/oauth/") ||
+      path.startsWith("/.well-known/") ||
+      (request.method !== "GET" && request.method !== "HEAD")
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: { code: "SETUP_REQUIRED", message: "站点等待初始化。" },
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const redirect = NextResponse.redirect(
+      new URL("/install", request.url),
+      307,
+    );
+    redirect.headers.set("Cache-Control", "no-store");
+    return redirect;
+  }
+  if (path === "/install")
+    return NextResponse.redirect(new URL("/auth/login", request.url));
+  if (!isProtectedPageRoute(path)) {
     return await updateSession(request);
   }
 

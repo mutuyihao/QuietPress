@@ -12,7 +12,7 @@ import {
   normalizeOAuthScopes,
 } from "@/lib/mcp/oauth";
 import { MCP_SCOPES } from "@/lib/mcp/scopes";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
 import { withApiRoute } from "@/lib/api-response";
 import { logger } from "@/lib/logger";
@@ -189,7 +189,7 @@ export const POST = withApiRoute(
     }
 
     try {
-      const service = createServiceClient();
+      const service = createServiceDataClient();
       const enabled = await getMcpEnabled(service);
       if (!enabled)
         return dcrError(

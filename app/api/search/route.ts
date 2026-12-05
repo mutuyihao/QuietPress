@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createPublicDataClient } from "@/lib/db/public";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
 import {
   apiError,
@@ -34,7 +34,7 @@ export const GET = withApiRoute("search.GET", async (request: NextRequest) => {
   }
 
   try {
-    const supabase = createPublicClient();
+    const supabase = createPublicDataClient();
     const { data: posts, error } = await supabase.rpc("search_posts", {
       search_query: raw,
       limit_count: 50,

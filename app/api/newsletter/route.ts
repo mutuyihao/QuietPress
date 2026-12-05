@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { createPublicClient } from "@/lib/supabase/public";
+import { createServiceDataClient } from "@/lib/db/service";
 import { checkRateLimitForRequest } from "@/lib/rate-limit";
 import {
   apiError,
@@ -58,38 +58,14 @@ export const POST = withApiRoute(
         );
       }
 
-      const supabase = createPublicClient();
+      const supabase = createServiceDataClient();
 
-      const { data: existing, error: lookupError } = await supabase
+      const { error } = await supabase
         .from("newsletter_subscribers")
-        .select("id, status")
-        .eq("email", normalizedEmail)
-        .maybeSingle();
-
-      if (lookupError && lookupError.code !== "42P01") {
-        return apiInternalError("SUBSCRIPTION_LOOKUP_FAILED", lookupError);
-      }
-
-      if (existing) {
-        if (existing.status === "active") {
-          return apiOk({ message: "Already subscribed" });
-        }
-        if (existing.status === "unsubscribed") {
-          const { error: resubError } = await supabase
-            .from("newsletter_subscribers")
-            .update({ status: "active", updated_at: new Date().toISOString() })
-            .eq("id", existing.id);
-          if (resubError) {
-            return apiInternalError("SUBSCRIPTION_UPDATE_FAILED", resubError);
-          }
-          return apiOk({ message: "Resubscribed" });
-        }
-      }
-
-      const { error } = await supabase.from("newsletter_subscribers").insert({
-        email: normalizedEmail,
-        status: "active",
-      });
+        .upsert(
+          { email: normalizedEmail, status: "active" },
+          { onConflict: "email" },
+        );
 
       if (error) {
         if (error.code === "42P01") {
@@ -99,13 +75,10 @@ export const POST = withApiRoute(
             503,
           );
         }
-        if (error.code === "23505") {
-          return apiOk({ message: "Already subscribed" });
-        }
         return apiInternalError("SUBSCRIPTION_FAILED", error);
       }
 
-      return apiOk({ message: "Subscribed" });
+      return apiOk({ accepted: true });
     } catch (err) {
       return apiInternalError("SUBSCRIPTION_FAILED", err);
     }

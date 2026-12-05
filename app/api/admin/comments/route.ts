@@ -34,6 +34,17 @@ function parseModerationStatus(value: unknown): CommentModerationStatus | null {
     : null;
 }
 
+function parsePageNumber(
+  value: string | null,
+  fallback: number,
+  maximum: number,
+) {
+  if (value === null) return fallback;
+  if (!/^[1-9]\d*$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number <= maximum ? number : null;
+}
+
 export const GET = withApiRoute(
   "admin.comments.GET",
   async (request: NextRequest) => {
@@ -52,6 +63,14 @@ export const GET = withApiRoute(
 
     const { searchParams } = request.nextUrl;
     const status = parseCommentStatus(searchParams.get("status"));
+    const page = parsePageNumber(searchParams.get("page"), 1, 1_000_000);
+    const pageSize = parsePageNumber(searchParams.get("pageSize"), 25, 100);
+    if (page === null || pageSize === null)
+      return apiError(
+        "INVALID_PAGINATION",
+        "page must be a positive integer and pageSize must be between 1 and 100",
+        400,
+      );
     if (!status) {
       return apiError(
         "INVALID_COMMENT_STATUS",
@@ -61,24 +80,40 @@ export const GET = withApiRoute(
     }
 
     try {
-      const { data: comments, error } = await session.supabase
+      const {
+        data: comments,
+        error,
+        count,
+      } = await session.supabase
         .from("comments")
-        .select("*, posts!inner(title, slug)")
+        .select(
+          "id, post_id, parent_id, author_name, content, status, created_at, posts!inner(title, slug)",
+          { count: "exact" },
+        )
         .eq("status", status)
         .order("created_at", { ascending: false })
-        .limit(100);
+        .order("id", { ascending: false })
+        .range((page - 1) * pageSize, page * pageSize - 1);
 
       if (error) {
         if (isMissingCommentsTable(error)) {
           return apiOk({
             comments: [],
+            page,
+            pageSize,
+            total: 0,
             message: "Initial database migration has not been applied.",
           });
         }
         return apiInternalError("COMMENTS_LOAD_FAILED", error);
       }
 
-      return apiOk({ comments: comments || [] });
+      return apiOk({
+        comments: comments || [],
+        page,
+        pageSize,
+        total: count ?? 0,
+      });
     } catch (err: unknown) {
       return apiInternalError("COMMENTS_LOAD_FAILED", err);
     }

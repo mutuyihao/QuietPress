@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { formatDate } from "@/lib/blog-utils";
 import { postPath } from "@/lib/route-segments";
-import type { PostWithTags } from "@/lib/types";
+import type { PostSummary } from "@/lib/types";
 
 interface RelatedPostsProps {
-  posts: PostWithTags[];
+  posts: PostSummary[];
 }
 
 export function RelatedPosts({ posts }: RelatedPostsProps) {

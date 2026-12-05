@@ -2,6 +2,10 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseAnonKey, getSupabaseUrl } from "@/lib/env";
 
+import { getInstallationConfig } from "@/lib/install/config";
+import { getApplicationExecutor } from "@/lib/db/application";
+import { OWNER_SESSION_COOKIE, readOwnerSession } from "@/lib/auth/owner";
+
 function isAdminPageRoute(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/");
 }
@@ -42,6 +46,20 @@ export async function updateSession(
   request: NextRequest,
   requestHeaders?: Headers,
 ) {
+  const isAdminPage = isAdminPageRoute(request.nextUrl.pathname);
+  const isAdminApi = isAdminApiRoute(request.nextUrl.pathname);
+  if (!isAdminPage && !isAdminApi) return nextResponse(request, requestHeaders);
+
+  const config = getInstallationConfig();
+  if (config && config.provider !== "supabase") {
+    const user = await readOwnerSession(
+      getApplicationExecutor(config),
+      request.cookies.get(OWNER_SESSION_COOKIE)?.value,
+    );
+    if (user) return nextResponse(request, requestHeaders);
+    return isAdminApi ? unauthorizedAdminApi() : redirectToLogin(request);
+  }
+
   let supabaseResponse = nextResponse(request, requestHeaders);
 
   const supabase = createServerClient(getSupabaseUrl(), getSupabaseAnonKey(), {
@@ -61,13 +79,6 @@ export async function updateSession(
       },
     },
   });
-
-  const isAdminPage = isAdminPageRoute(request.nextUrl.pathname);
-  const isAdminApi = isAdminApiRoute(request.nextUrl.pathname);
-
-  if (!isAdminPage && !isAdminApi) {
-    return supabaseResponse;
-  }
 
   const {
     data: { user },

@@ -1,58 +1,70 @@
 # QuietPress
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fmutuyihao%2FQuietPress&project-name=quietpress&repository-name=quietpress&env=ADMIN_EMAIL,INITIAL_ADMIN_PASSWORD,IP_HASH_SECRET&envDescription=Administrator%20email%2C%20a%20unique%20initial%20password%20%2812%2B%20characters%29%2C%20and%20a%20separate%20random%20secret%20%28openssl%20rand%20-hex%2032%29.&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22supabase%22%2C%22productSlug%22%3A%22supabase%22%7D%5D) 点击左侧 `Deploy` 按钮，即可在 Vercel 一键部署 QuietPress。
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fmutuyihao%2FQuietPress&project-name=quietpress&repository-name=quietpress)
 
-QuietPress 是一个基于 Next.js App Router 和 Supabase 的个人博客 CMS 模板，支持 Vercel 一键部署。它包含公开博客、后台管理、Markdown 写作、图片上传、评论审核、阅读统计、RSS、Sitemap、站点设置和多存储后端。
+QuietPress 是单管理员个人博客，提供 Markdown 写作、评论审核、阅读统计和 RSS。可以先在本机、Docker 或 Vercel 启动应用，首次打开首页后再通过安装向导选择数据库、建表和创建管理员。已配置的 Supabase 站点沿用现有账号和数据。
 
-新站点在 Vercel 表单填写管理员邮箱、至少 12 位的独立初始密码，以及用 `openssl rand -hex 32` 生成的 `IP_HASH_SECRET`。选择一个新的 Supabase 项目，首次 Production 部署会建表并创建管理员。已有站点直接在原 Vercel 项目发布新代码，见[升级步骤](docs/setup.md#升级已有生产站)。
-
-English summary: QuietPress is a one-click deployable personal blog CMS built with Next.js and Supabase.
+| 数据库        | 适用场景                                    | 安装时提供                                          |
+| ------------- | ------------------------------------------- | --------------------------------------------------- |
+| 本地 SQLite   | 个人电脑或有持久卷的服务器                  | 直接选择即可，文章和媒体默认保存在本机              |
+| PostgreSQL    | 用户自己的数据库或托管 PostgreSQL           | 连接串及一个可创建或拥有 `quietpress` schema 的账号 |
+| Supabase      | 希望使用 Supabase Auth、Postgres 和 Storage | 项目 URL、公开及服务端密钥、用于迁移的数据库连接串  |
+| Cloudflare D1 | 在 Cloudflare 存储博客数据                  | 账户 ID、数据库 ID、有 D1 写入权限的 API 令牌       |
 
 ## 功能
 
 - 公开站点：分页文章列表、文章详情、标签页、关于页、RSS、Sitemap、Robots。
 - 内容渲染：Markdown 渲染、HTML 消毒、文章目录、代码块增强、相关文章、分享按钮。
 - 后台管理：文章 CRUD、草稿/发布/归档、批量发布/归档/删除、标签管理、评论审核、媒体库、存储管理、站点设置。
+- 写作保护：独立本地草稿、多窗口版本冲突检查、保存回执及断网重试，后台检索覆盖全站文章。
 - 迁移工具：导出/导入 QuietPress v1 迁移包，支持文章、标签、站点设置和媒体 URL 重拉。
+- 完整内容备份：v2 包内保存原始图片与校验值、评论、修订、旧链接和阅读记录，可在源站离线时恢复到空站。
 - AI 操作：内置 Remote MCP 服务，支持 OAuth PKCE、Dynamic Client Registration、scope 授权、审计和撤销。
-- 上传与存储：默认使用 Supabase Storage，也支持 S3 兼容服务和 Cloudflare R2。
-- 数据与安全：Supabase Auth、RLS、单管理员启动流程、Zod 输入校验、评论服务端消毒、基础限流、安全响应头、Cron 密钥保护。
+- 上传与存储：自托管支持本地媒体目录，也支持 Supabase Storage、S3 和 Cloudflare R2。
+- 数据与安全：单管理员认证、Supabase RLS 或服务端 SQL 访问控制、Zod 输入校验、评论服务端消毒、基础限流、安全响应头、Cron 密钥保护。
 - 运维准备：GitHub Actions CI、Docker standalone 镜像、`/api/health` 健康检查。
 
 ## 技术栈
 
 - Next.js 16, React 19, TypeScript
 - Tailwind CSS 4, Radix UI, lucide-react
-- Supabase Auth, Postgres, Storage, RLS
+- SQLite, PostgreSQL, Supabase 或 Cloudflare D1
 - pnpm 10.28.2
 - Docker multi-stage standalone build
 
 ## 快速开始
 
-准备 Node.js 22、pnpm 10.28.2 和运行中的 Docker，在项目目录执行以下命令。如果系统装了其他 pnpm 版本，使用 `corepack pnpm` 可按仓库指定版本运行。
+准备 Node.js 22.13 或更新的 22.x 版本，在项目目录运行以下命令。安装密钥用于验证部署者身份，仅在终端显示。
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev:setup
-pnpm dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm setup:key
+corepack pnpm dev
 ```
 
-打开 `http://localhost:3000` 查看示例文章，通过 `/auth/login` 使用本地开发账号。第二天继续开发，Docker 服务仍运行时只需 `pnpm dev`。本地服务已停止时，重新运行 `pnpm dev:setup`。[本地与 Preview 配置](docs/setup.md)
+打开 `http://localhost:3000`，选择本地 SQLite、填写站名和管理员凭据即可开始写作。第二次启动复用同一数据目录。也可以在第一步输入自己的 PostgreSQL 连接串，或选 Supabase、Cloudflare D1。[安装与数据库迁移](docs/setup.md)
 
 ## 环境变量
 
-本地初始化会生成配置。Vercel 的 Supabase 集成提供数据库 URL、公开 key、服务端 key 和迁移用连接串。请分别给 Production 和 Preview 连接生产库、测试库。自定义域名设置 `NEXT_PUBLIC_SITE_URL`；启用计划发布时设置独立的 `CRON_SECRET`。后台可选择 Supabase、S3 或 R2 存储。[完整环境变量示例](.env.example)
+向导模式可以使用空环境启动。自托管将配置保存在默认的 `.quietpress/` 目录。Vercel 将完成安装后的配置保存为私密环境变量 `QUIETPRESS_INSTALLATION`。使用旧版 Supabase 环境变量部署的站点继续走原有启动流程。[环境变量示例](.env.example)
 
 ## 常用命令
 
 ```sh
 pnpm dev
+pnpm db:migrate --status
+pnpm db:migrate
+pnpm db:migrate --check
 pnpm test:release
 pnpm build
+pnpm test:e2e
+pnpm benchmark:content --output /tmp/quietpress-content-benchmark.json
 pnpm start
 ```
 
-`pnpm build` 构建应用，预渲染时会读取当前环境的公开内容。只有 Vercel 的 Production 发布入口和显式的数据库初始化命令会运行迁移。[构建与升级](docs/setup.md)
+`pnpm build` 构建应用，预渲染时会读取当前环境的公开内容。空配置也可构建。安装向导、显式迁移命令及已配置的 Vercel Production Supabase 发布入口会运行数据库迁移。[构建与升级](docs/setup.md)
+
+迁移命令默认升级已有安装；新库预建需显式执行 `pnpm db:migrate sqlite --initialize`（或选定其它数据库）。`--status` 只读查看，`--check` 可作为部署门禁。
 
 ## 文档
 
@@ -60,6 +72,8 @@ pnpm start
 - [docs/ai-mcp-access.md](docs/ai-mcp-access.md): AI/MCP 操作博客的功能说明、OAuth 接入、客户端配置和安全指南。
 - [docs/architecture.md](docs/architecture.md): 架构、路由、数据模型、缓存、安全边界、部署模型和已知限制。
 - [docs/release-checklist.md](docs/release-checklist.md): 发布门禁和部署后 smoke test。
+- [docs/performance-baseline.md](docs/performance-baseline.md): 固定数据集、读取基准及实测结果。
+- [docs/optimization-implementation.md](docs/optimization-implementation.md): 六项优化的实现、回归与升级说明。
 - [CHANGELOG.md](CHANGELOG.md): 版本记录。
 - [SECURITY.md](SECURITY.md): 安全边界和漏洞报告。
 

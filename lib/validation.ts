@@ -146,7 +146,9 @@ export const siteSettingsSchema = z.object({
 });
 
 export const storageSettingsSchema = z.object({
-  storage_provider: z.enum(["supabase", "s3", "r2"]).default("supabase"),
+  storage_provider: z
+    .enum(["supabase", "s3", "r2", "local"])
+    .default("supabase"),
   storage_quota_mb: z.coerce.number().int().min(0).max(10_485_760).default(0),
 });
 

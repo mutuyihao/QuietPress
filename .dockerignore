@@ -13,3 +13,5 @@ temp_*.html
 
 README.md
 docs
+.quietpress
+.quietpress-tools

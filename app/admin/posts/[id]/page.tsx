@@ -30,6 +30,7 @@ export default async function EditPostPage({ params }: EditPostPageProps) {
         <h1 className="admin-page-title">编辑文章</h1>
       </div>
       <PostEditor
+        key={post.id}
         post={post}
         allTags={tags}
         uploadConfig={getImageUploadConfig(settings)}

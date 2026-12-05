@@ -1,0 +1,402 @@
+{
+  "format": "quietpress-legacy-database-fixture",
+  "version": 1,
+  "sourceCommit": "d5f249348c94a294e0279808e7f4d33c48235290",
+  "sourceFiles": [
+    {
+      "path": "lib/db/d1/schema.ts",
+      "sha256": "a448b87e1bd6e128f75e02538521d46a0e6f0baa33aa47943782dbb90c41a1c0"
+    },
+    {
+      "path": "lib/db/schema-migrations.ts",
+      "sha256": "bf94bf65d3fca388704b71534aaaebee7e0b81c80a70e1d4797e9af5821b103f"
+    },
+    {
+      "path": "lib/db/d1/dialect.ts",
+      "sha256": "19cd7e96fabe178da276098cce47b86ae63ca723502606350556b2dcac8b4128"
+    },
+    {
+      "path": "lib/auth/owner.ts",
+      "sha256": "b2c8506d440c37e6932c57debea81a837841c414ca8b3a127f4932874ab84a6d"
+    }
+  ],
+  "generatedAt": "2026-12-05T08:12:14.186Z",
+  "reproduction": "node scripts/capture-legacy-fixture.mjs --output /tmp/legacy-d5f2493.json",
+  "schemaSha256": "f51cc9fb6f1a2707865c7936344b213768aab06734779041c6397e9024aea9a3",
+  "seedSha256": "656dff78a1ac27e2b8c693141bd5c998f9e69bbba6f9de4b5a9a0eed11c58b40",
+  "schemaVersion": 2,
+  "schemaStatements": [
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS quietpress_schema_migrations (version INTEGER PRIMARY KEY CHECK(version>0), name TEXT NOT NULL UNIQUE, applied_at TEXT NOT NULL)"
+    },
+    {
+      "sql": "INSERT INTO quietpress_schema_migrations(version,name,applied_at) SELECT CASE WHEN coalesce(max(version),0) = ? THEN ? ELSE 0 END, ?, ? FROM quietpress_schema_migrations",
+      "params": [0, 1, "core", "2026-12-05T08:12:14.029Z"]
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS d1_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, credential_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS d1_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES d1_owner(id) ON DELETE CASCADE, credential_version INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS d1_sessions_expiry ON d1_sessions(expires_at)"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"admin_profiles\" (\"user_id\" TEXT PRIMARY KEY REFERENCES d1_owner(id) ON DELETE CASCADE,\"email\" TEXT NOT NULL,\"role\" TEXT NOT NULL DEFAULT 'admin' CHECK(role='admin'),\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"posts\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"title\" TEXT NOT NULL,\"slug\" TEXT NOT NULL UNIQUE,\"excerpt\" TEXT,\"content_markdown\" TEXT NOT NULL,\"cover_image_url\" TEXT,\"status\" TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','scheduled','published','archived')),\"seo_title\" TEXT,\"seo_description\" TEXT,\"canonical_url\" TEXT,\"noindex\" INTEGER NOT NULL DEFAULT 0 CHECK(noindex IN (0,1)),\"reading_time_minutes\" INTEGER NOT NULL DEFAULT 1 CHECK(reading_time_minutes >= 1),\"views_count\" INTEGER NOT NULL DEFAULT 0 CHECK(views_count >= 0),\"published_at\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"updated_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"author_id\" TEXT REFERENCES d1_owner(id) ON DELETE SET NULL)"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"tags\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"name\" TEXT NOT NULL,\"slug\" TEXT NOT NULL UNIQUE,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"post_tags\" (\"post_id\" TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,\"tag_id\" TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,PRIMARY KEY(post_id,tag_id))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"post_slug_redirects\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"post_id\" TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,\"slug\" TEXT NOT NULL UNIQUE CHECK(trim(slug) <> ''),\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"site_settings\" (\"id\" TEXT PRIMARY KEY DEFAULT 'main' CHECK(id='main'),\"site_name\" TEXT NOT NULL DEFAULT 'QuietPress',\"site_description\" TEXT NOT NULL DEFAULT '一个安静记录想法的地方。',\"base_url\" TEXT,\"author_name\" TEXT NOT NULL DEFAULT '',\"default_og_image_url\" TEXT,\"comments_enabled\" INTEGER NOT NULL DEFAULT 1 CHECK(comments_enabled IN (0,1)),\"storage_provider\" TEXT NOT NULL DEFAULT 'r2' CHECK(storage_provider IN ('r2','s3','supabase','local')),\"storage_quota_mb\" INTEGER,\"image_upload_max_size_mb\" INTEGER NOT NULL DEFAULT 10,\"image_compression_enabled\" INTEGER NOT NULL DEFAULT 1 CHECK(image_compression_enabled IN (0,1)),\"image_compression_quality\" INTEGER NOT NULL DEFAULT 82,\"image_max_width\" INTEGER NOT NULL DEFAULT 1920,\"image_max_height\" INTEGER NOT NULL DEFAULT 1920,\"social_links\" TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(social_links)),\"about_content\" TEXT NOT NULL DEFAULT '欢迎来到 QuietPress。',\"mcp_enabled\" INTEGER NOT NULL DEFAULT 0 CHECK(mcp_enabled IN (0,1)),\"updated_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"view_events\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT,\"post_id\" TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,\"viewed_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"post_revisions\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"post_id\" TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,\"title\" TEXT NOT NULL,\"content_markdown\" TEXT NOT NULL,\"excerpt\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"created_by\" TEXT REFERENCES d1_owner(id) ON DELETE SET NULL)"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"comments\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"post_id\" TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,\"parent_id\" TEXT REFERENCES comments(id) ON DELETE CASCADE,\"author_name\" TEXT NOT NULL DEFAULT 'Anonymous',\"author_email\" TEXT,\"author_website\" TEXT,\"content\" TEXT NOT NULL,\"status\" TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','spam')),\"ip_hash\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"newsletter_subscribers\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"email\" TEXT NOT NULL UNIQUE,\"status\" TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','unsubscribed')),\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"updated_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"admin_audit_logs\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"user_id\" TEXT REFERENCES d1_owner(id) ON DELETE SET NULL,\"action\" TEXT NOT NULL,\"entity_type\" TEXT NOT NULL,\"entity_id\" TEXT,\"metadata\" TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata)),\"ip_hash\" TEXT,\"user_agent_hash\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"mcp_oauth_clients\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"client_id\" TEXT NOT NULL UNIQUE,\"name\" TEXT NOT NULL,\"redirect_uris\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(redirect_uris)),\"scopes\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(scopes)),\"enabled\" INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),\"created_by\" TEXT REFERENCES d1_owner(id) ON DELETE SET NULL,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"updated_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\"registration_type\" TEXT NOT NULL DEFAULT 'manual' CHECK(registration_type IN ('manual','dynamic')),\"client_uri\" TEXT,\"logo_uri\" TEXT,\"contacts\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(contacts)),\"token_endpoint_auth_method\" TEXT NOT NULL DEFAULT 'none' CHECK(token_endpoint_auth_method='none'),\"grant_types\" TEXT NOT NULL DEFAULT '[\"authorization_code\",\"refresh_token\"]' CHECK(json_valid(grant_types)),\"response_types\" TEXT NOT NULL DEFAULT '[\"code\"]' CHECK(json_valid(response_types)),\"client_metadata\" TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(client_metadata)))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"mcp_oauth_authorization_codes\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"code_hash\" TEXT NOT NULL UNIQUE,\"client_id\" TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,\"user_id\" TEXT NOT NULL REFERENCES d1_owner(id) ON DELETE CASCADE,\"redirect_uri\" TEXT NOT NULL,\"code_challenge\" TEXT NOT NULL,\"code_challenge_method\" TEXT NOT NULL DEFAULT 'S256' CHECK(code_challenge_method='S256'),\"scopes\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(scopes)),\"resource\" TEXT NOT NULL,\"expires_at\" TEXT NOT NULL,\"consumed_at\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"mcp_oauth_tokens\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"token_hash\" TEXT NOT NULL UNIQUE,\"refresh_token_hash\" TEXT NOT NULL UNIQUE,\"client_id\" TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,\"user_id\" TEXT NOT NULL REFERENCES d1_owner(id) ON DELETE CASCADE,\"scopes\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(scopes)),\"resource\" TEXT NOT NULL,\"expires_at\" TEXT NOT NULL,\"refresh_expires_at\" TEXT NOT NULL,\"revoked_at\" TEXT,\"last_used_at\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS \"mcp_oauth_audit_logs\" (\"id\" TEXT NOT NULL PRIMARY KEY DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(abs(random()%4)),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))),\"user_id\" TEXT REFERENCES d1_owner(id) ON DELETE SET NULL,\"client_id\" TEXT REFERENCES mcp_oauth_clients(client_id) ON DELETE SET NULL,\"scopes\" TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(scopes)),\"tool_name\" TEXT NOT NULL,\"resource_type\" TEXT,\"resource_id\" TEXT,\"input_summary\" TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(input_summary)),\"result_summary\" TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(result_summary)),\"request_id\" TEXT NOT NULL,\"ip_hash\" TEXT,\"user_agent_hash\" TEXT,\"status\" TEXT NOT NULL CHECK(status IN ('success','error')),\"error\" TEXT,\"created_at\" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
+    },
+    {
+      "sql": "CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL CHECK(count>=0), reset_at TEXT NOT NULL)"
+    },
+    {
+      "sql": "SELECT \"admin_profiles\".\"user_id\",\"admin_profiles\".\"email\",\"admin_profiles\".\"role\",\"admin_profiles\".\"created_at\" FROM \"admin_profiles\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"posts\".\"id\",\"posts\".\"title\",\"posts\".\"slug\",\"posts\".\"excerpt\",\"posts\".\"content_markdown\",\"posts\".\"cover_image_url\",\"posts\".\"status\",\"posts\".\"seo_title\",\"posts\".\"seo_description\",\"posts\".\"canonical_url\",\"posts\".\"noindex\",\"posts\".\"reading_time_minutes\",\"posts\".\"views_count\",\"posts\".\"published_at\",\"posts\".\"created_at\",\"posts\".\"updated_at\",\"posts\".\"author_id\" FROM \"posts\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"tags\".\"id\",\"tags\".\"name\",\"tags\".\"slug\",\"tags\".\"created_at\" FROM \"tags\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"post_tags\".\"post_id\",\"post_tags\".\"tag_id\" FROM \"post_tags\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"post_slug_redirects\".\"id\",\"post_slug_redirects\".\"post_id\",\"post_slug_redirects\".\"slug\",\"post_slug_redirects\".\"created_at\" FROM \"post_slug_redirects\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"site_settings\".\"id\",\"site_settings\".\"site_name\",\"site_settings\".\"site_description\",\"site_settings\".\"base_url\",\"site_settings\".\"author_name\",\"site_settings\".\"default_og_image_url\",\"site_settings\".\"comments_enabled\",\"site_settings\".\"storage_provider\",\"site_settings\".\"storage_quota_mb\",\"site_settings\".\"image_upload_max_size_mb\",\"site_settings\".\"image_compression_enabled\",\"site_settings\".\"image_compression_quality\",\"site_settings\".\"image_max_width\",\"site_settings\".\"image_max_height\",\"site_settings\".\"social_links\",\"site_settings\".\"about_content\",\"site_settings\".\"mcp_enabled\",\"site_settings\".\"updated_at\" FROM \"site_settings\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"view_events\".\"id\",\"view_events\".\"post_id\",\"view_events\".\"viewed_at\" FROM \"view_events\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"post_revisions\".\"id\",\"post_revisions\".\"post_id\",\"post_revisions\".\"title\",\"post_revisions\".\"content_markdown\",\"post_revisions\".\"excerpt\",\"post_revisions\".\"created_at\",\"post_revisions\".\"created_by\" FROM \"post_revisions\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"comments\".\"id\",\"comments\".\"post_id\",\"comments\".\"parent_id\",\"comments\".\"author_name\",\"comments\".\"author_email\",\"comments\".\"author_website\",\"comments\".\"content\",\"comments\".\"status\",\"comments\".\"ip_hash\",\"comments\".\"created_at\" FROM \"comments\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"newsletter_subscribers\".\"id\",\"newsletter_subscribers\".\"email\",\"newsletter_subscribers\".\"status\",\"newsletter_subscribers\".\"created_at\",\"newsletter_subscribers\".\"updated_at\" FROM \"newsletter_subscribers\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"admin_audit_logs\".\"id\",\"admin_audit_logs\".\"user_id\",\"admin_audit_logs\".\"action\",\"admin_audit_logs\".\"entity_type\",\"admin_audit_logs\".\"entity_id\",\"admin_audit_logs\".\"metadata\",\"admin_audit_logs\".\"ip_hash\",\"admin_audit_logs\".\"user_agent_hash\",\"admin_audit_logs\".\"created_at\" FROM \"admin_audit_logs\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"mcp_oauth_clients\".\"id\",\"mcp_oauth_clients\".\"client_id\",\"mcp_oauth_clients\".\"name\",\"mcp_oauth_clients\".\"redirect_uris\",\"mcp_oauth_clients\".\"scopes\",\"mcp_oauth_clients\".\"enabled\",\"mcp_oauth_clients\".\"created_by\",\"mcp_oauth_clients\".\"created_at\",\"mcp_oauth_clients\".\"updated_at\",\"mcp_oauth_clients\".\"registration_type\",\"mcp_oauth_clients\".\"client_uri\",\"mcp_oauth_clients\".\"logo_uri\",\"mcp_oauth_clients\".\"contacts\",\"mcp_oauth_clients\".\"token_endpoint_auth_method\",\"mcp_oauth_clients\".\"grant_types\",\"mcp_oauth_clients\".\"response_types\",\"mcp_oauth_clients\".\"client_metadata\" FROM \"mcp_oauth_clients\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"mcp_oauth_authorization_codes\".\"id\",\"mcp_oauth_authorization_codes\".\"code_hash\",\"mcp_oauth_authorization_codes\".\"client_id\",\"mcp_oauth_authorization_codes\".\"user_id\",\"mcp_oauth_authorization_codes\".\"redirect_uri\",\"mcp_oauth_authorization_codes\".\"code_challenge\",\"mcp_oauth_authorization_codes\".\"code_challenge_method\",\"mcp_oauth_authorization_codes\".\"scopes\",\"mcp_oauth_authorization_codes\".\"resource\",\"mcp_oauth_authorization_codes\".\"expires_at\",\"mcp_oauth_authorization_codes\".\"consumed_at\",\"mcp_oauth_authorization_codes\".\"created_at\" FROM \"mcp_oauth_authorization_codes\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"mcp_oauth_tokens\".\"id\",\"mcp_oauth_tokens\".\"token_hash\",\"mcp_oauth_tokens\".\"refresh_token_hash\",\"mcp_oauth_tokens\".\"client_id\",\"mcp_oauth_tokens\".\"user_id\",\"mcp_oauth_tokens\".\"scopes\",\"mcp_oauth_tokens\".\"resource\",\"mcp_oauth_tokens\".\"expires_at\",\"mcp_oauth_tokens\".\"refresh_expires_at\",\"mcp_oauth_tokens\".\"revoked_at\",\"mcp_oauth_tokens\".\"last_used_at\",\"mcp_oauth_tokens\".\"created_at\" FROM \"mcp_oauth_tokens\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"mcp_oauth_audit_logs\".\"id\",\"mcp_oauth_audit_logs\".\"user_id\",\"mcp_oauth_audit_logs\".\"client_id\",\"mcp_oauth_audit_logs\".\"scopes\",\"mcp_oauth_audit_logs\".\"tool_name\",\"mcp_oauth_audit_logs\".\"resource_type\",\"mcp_oauth_audit_logs\".\"resource_id\",\"mcp_oauth_audit_logs\".\"input_summary\",\"mcp_oauth_audit_logs\".\"result_summary\",\"mcp_oauth_audit_logs\".\"request_id\",\"mcp_oauth_audit_logs\".\"ip_hash\",\"mcp_oauth_audit_logs\".\"user_agent_hash\",\"mcp_oauth_audit_logs\".\"status\",\"mcp_oauth_audit_logs\".\"error\",\"mcp_oauth_audit_logs\".\"created_at\" FROM \"mcp_oauth_audit_logs\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"d1_owner\".\"singleton\",\"d1_owner\".\"id\",\"d1_owner\".\"email\",\"d1_owner\".\"password_hash\",\"d1_owner\".\"credential_version\",\"d1_owner\".\"created_at\" FROM \"d1_owner\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"d1_sessions\".\"token_hash\",\"d1_sessions\".\"user_id\",\"d1_sessions\".\"credential_version\",\"d1_sessions\".\"expires_at\" FROM \"d1_sessions\" WHERE FALSE"
+    },
+    {
+      "sql": "SELECT \"rate_limits\".\"key\",\"rate_limits\".\"count\",\"rate_limits\".\"reset_at\" FROM \"rate_limits\" WHERE FALSE"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"posts_publication\" ON posts(status,published_at DESC)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"posts_updated\" ON posts(updated_at DESC)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"tag_posts\" ON post_tags(tag_id,post_id)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"post_redirects\" ON post_slug_redirects(post_id)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"views_by_date\" ON view_events(viewed_at,post_id)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"views_by_post\" ON view_events(post_id,viewed_at)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"post_history\" ON post_revisions(post_id,created_at DESC)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"post_comments\" ON comments(post_id,status,created_at)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"comments_parent\" ON comments(parent_id)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"moderation_queue\" ON comments(status,created_at DESC)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"rate_expiry\" ON rate_limits(reset_at)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS \"mcp_tokens_client\" ON mcp_oauth_tokens(client_id,user_id)"
+    },
+    {
+      "sql": "CREATE TRIGGER IF NOT EXISTS \"posts_touch\" AFTER UPDATE ON \"posts\" WHEN NEW.updated_at=OLD.updated_at AND NEW.updated_at<>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND NEW.views_count=OLD.views_count BEGIN UPDATE \"posts\" SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid=NEW.rowid; END"
+    },
+    {
+      "sql": "CREATE TRIGGER IF NOT EXISTS \"site_settings_touch\" AFTER UPDATE ON \"site_settings\" WHEN NEW.updated_at=OLD.updated_at AND NEW.updated_at<>strftime('%Y-%m-%dT%H:%M:%fZ','now')  BEGIN UPDATE \"site_settings\" SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid=NEW.rowid; END"
+    },
+    {
+      "sql": "CREATE TRIGGER IF NOT EXISTS \"newsletter_subscribers_touch\" AFTER UPDATE ON \"newsletter_subscribers\" WHEN NEW.updated_at=OLD.updated_at AND NEW.updated_at<>strftime('%Y-%m-%dT%H:%M:%fZ','now')  BEGIN UPDATE \"newsletter_subscribers\" SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid=NEW.rowid; END"
+    },
+    {
+      "sql": "CREATE TRIGGER IF NOT EXISTS \"mcp_oauth_clients_touch\" AFTER UPDATE ON \"mcp_oauth_clients\" WHEN NEW.updated_at=OLD.updated_at AND NEW.updated_at<>strftime('%Y-%m-%dT%H:%M:%fZ','now')  BEGIN UPDATE \"mcp_oauth_clients\" SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid=NEW.rowid; END"
+    },
+    {
+      "sql": "CREATE TRIGGER IF NOT EXISTS revisions_retain AFTER INSERT ON post_revisions BEGIN\n     DELETE FROM post_revisions WHERE post_id=NEW.post_id AND id IN\n     (SELECT id FROM post_revisions WHERE post_id=NEW.post_id ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 50); END"
+    },
+    {
+      "sql": "INSERT INTO site_settings(id) VALUES ('main') ON CONFLICT(id) DO NOTHING"
+    },
+    {
+      "sql": "INSERT INTO quietpress_schema_migrations(version,name,applied_at) SELECT CASE WHEN coalesce(max(version),0) = ? THEN ? ELSE 0 END, ?, ? FROM quietpress_schema_migrations",
+      "params": [1, 2, "management_indexes", "2026-12-05T08:12:14.030Z"]
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS posts_status_updated ON posts(status,updated_at DESC)"
+    },
+    {
+      "sql": "CREATE INDEX IF NOT EXISTS mcp_audit_created ON mcp_oauth_audit_logs(created_at DESC)"
+    }
+  ],
+  "seedStatements": [
+    {
+      "sql": "INSERT INTO \"d1_owner\" (\"singleton\",\"id\",\"email\",\"password_hash\",\"credential_version\",\"created_at\") VALUES (?,?,?,?,?,?)",
+      "params": [
+        1,
+        "5edd60be-d38c-4976-9bb6-cb61059ee25b",
+        "legacy-upgrade@example.invalid",
+        "scrypt-v1:7b81d3ba797c79035e276825b4479f01:797d452d51c1d53a006471dfc78e82e8230c016209bc4e051291cb072753bc6f5b88c891be9d90ec129ab11c1e3bb6bae3e1f995fce24ef2600a71fe1dfd9a07",
+        1,
+        "2026-12-05T08:12:14.108Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"admin_profiles\" (\"user_id\",\"email\",\"role\",\"created_at\") VALUES (?,?,?,?)",
+      "params": [
+        "5edd60be-d38c-4976-9bb6-cb61059ee25b",
+        "legacy-upgrade@example.invalid",
+        "admin",
+        "2026-12-05T08:12:14.108Z"
+      ]
+    },
+    {
+      "sql": "INSERT OR REPLACE INTO \"site_settings\" (\"id\",\"site_name\",\"site_description\",\"base_url\",\"author_name\",\"default_og_image_url\",\"comments_enabled\",\"storage_provider\",\"storage_quota_mb\",\"image_upload_max_size_mb\",\"image_compression_enabled\",\"image_compression_quality\",\"image_max_width\",\"image_max_height\",\"social_links\",\"about_content\",\"mcp_enabled\",\"updated_at\") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "params": [
+        "main",
+        "旧站升级样本",
+        "一个安静记录想法的地方。",
+        "https://legacy.example.invalid",
+        "",
+        "https://legacy.example.invalid/media/posts/original.png",
+        1,
+        "local",
+        null,
+        10,
+        1,
+        82,
+        1920,
+        1920,
+        "{}",
+        "About ![original](https://legacy.example.invalid/media/posts/original.png)",
+        0,
+        "2021-01-02T03:04:05.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"tags\" (\"id\",\"name\",\"slug\",\"created_at\") VALUES (?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000002",
+        "历史标签",
+        "legacy-tag",
+        "2020-01-01T00:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"posts\" (\"id\",\"title\",\"slug\",\"excerpt\",\"content_markdown\",\"cover_image_url\",\"status\",\"seo_title\",\"seo_description\",\"canonical_url\",\"noindex\",\"reading_time_minutes\",\"views_count\",\"published_at\",\"created_at\",\"updated_at\",\"author_id\") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000001",
+        "历史文章 / preserved",
+        "legacy-post",
+        "Preserve this excerpt",
+        "# Legacy article\n\nOriginal bytes ![picture](https://legacy.example.invalid/media/posts/original.png)",
+        "https://legacy.example.invalid/media/posts/original.png",
+        "published",
+        null,
+        null,
+        null,
+        0,
+        1,
+        42,
+        "2020-06-01T01:02:03.000Z",
+        "2020-05-01T01:02:03.000Z",
+        "2021-02-03T04:05:06.000Z",
+        "5edd60be-d38c-4976-9bb6-cb61059ee25b"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"post_tags\" (\"post_id\",\"tag_id\") VALUES (?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000001",
+        "10000000-0000-4000-8000-000000000002"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"comments\" (\"id\",\"post_id\",\"parent_id\",\"author_name\",\"author_email\",\"author_website\",\"content\",\"status\",\"ip_hash\",\"created_at\") VALUES (?,?,?,?,?,?,?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000003",
+        "10000000-0000-4000-8000-000000000001",
+        null,
+        "Fixture reader",
+        "reader@example.invalid",
+        null,
+        "Parent",
+        "approved",
+        null,
+        "2020-07-01T00:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"comments\" (\"id\",\"post_id\",\"parent_id\",\"author_name\",\"author_email\",\"author_website\",\"content\",\"status\",\"ip_hash\",\"created_at\") VALUES (?,?,?,?,?,?,?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000004",
+        "10000000-0000-4000-8000-000000000001",
+        "10000000-0000-4000-8000-000000000003",
+        "Fixture reply",
+        null,
+        null,
+        "Reply",
+        "approved",
+        null,
+        "2020-07-02T00:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"post_revisions\" (\"id\",\"post_id\",\"title\",\"content_markdown\",\"excerpt\",\"created_at\",\"created_by\") VALUES (?,?,?,?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000005",
+        "10000000-0000-4000-8000-000000000001",
+        "Earlier title",
+        "Old body ![picture](https://legacy.example.invalid/media/posts/original.png)",
+        "Earlier excerpt",
+        "2020-05-01T00:00:00.000Z",
+        "5edd60be-d38c-4976-9bb6-cb61059ee25b"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"post_slug_redirects\" (\"id\",\"post_id\",\"slug\",\"created_at\") VALUES (?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000006",
+        "10000000-0000-4000-8000-000000000001",
+        "legacy-old-url",
+        "2020-06-01T00:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"newsletter_subscribers\" (\"id\",\"email\",\"status\",\"created_at\",\"updated_at\") VALUES (?,?,?,?,?)",
+      "params": [
+        "10000000-0000-4000-8000-000000000007",
+        "subscriber@example.invalid",
+        "active",
+        "2020-07-01T00:00:00.000Z",
+        "2020-07-01T00:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO \"view_events\" (\"id\",\"post_id\",\"viewed_at\") VALUES (?,?,?)",
+      "params": [
+        1,
+        "10000000-0000-4000-8000-000000000001",
+        "2020-07-01T00:00:00.000Z"
+      ]
+    }
+  ],
+  "credentials": {
+    "email": "legacy-upgrade@example.invalid",
+    "password": "legacy-fixture-password-123!"
+  },
+  "ownerId": "5edd60be-d38c-4976-9bb6-cb61059ee25b",
+  "ids": {
+    "post": "10000000-0000-4000-8000-000000000001",
+    "tag": "10000000-0000-4000-8000-000000000002",
+    "parent": "10000000-0000-4000-8000-000000000003",
+    "child": "10000000-0000-4000-8000-000000000004",
+    "revision": "10000000-0000-4000-8000-000000000005",
+    "redirect": "10000000-0000-4000-8000-000000000006",
+    "subscriber": "10000000-0000-4000-8000-000000000007"
+  },
+  "image": {
+    "url": "https://legacy.example.invalid/media/posts/original.png",
+    "path": "posts/original.png",
+    "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+  },
+  "expectedPost": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "title": "历史文章 / preserved",
+    "slug": "legacy-post",
+    "excerpt": "Preserve this excerpt",
+    "content_markdown": "# Legacy article\n\nOriginal bytes ![picture](https://legacy.example.invalid/media/posts/original.png)",
+    "cover_image_url": "https://legacy.example.invalid/media/posts/original.png",
+    "status": "published",
+    "seo_title": null,
+    "seo_description": null,
+    "canonical_url": null,
+    "noindex": 0,
+    "reading_time_minutes": 1,
+    "views_count": 42,
+    "published_at": "2020-06-01T01:02:03.000Z",
+    "created_at": "2020-05-01T01:02:03.000Z",
+    "updated_at": "2021-02-03T04:05:06.000Z",
+    "author_id": "5edd60be-d38c-4976-9bb6-cb61059ee25b"
+  }
+}

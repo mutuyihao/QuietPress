@@ -13,6 +13,7 @@ export default defineConfig({
   test: {
     clearMocks: true,
     environment: "node",
+    setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.ts"],
     restoreMocks: true,
   },

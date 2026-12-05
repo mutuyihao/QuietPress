@@ -17,8 +17,8 @@ Include:
 
 ## Current Security Model
 
-- Supabase RLS is the primary authorization boundary.
-- Admin access requires an authenticated Supabase user with a row in `admin_profiles`.
+- Supabase uses Auth and database RLS. Native PostgreSQL, SQLite and D1 keep database credentials on the server and enforce row and column access in the application adapter.
+- Native SQL admin sessions use scrypt password hashes and revocable, hashed session tokens. The setup endpoint requires proof of control of the deployment before provisioning an administrator.
 - The product intentionally supports a single-admin operating model.
 - Public comments are sanitized before storage and require moderation before display.
 - Markdown output is sanitized before public rendering.
@@ -31,13 +31,13 @@ Include:
 - MCP media URL imports apply SSRF protections and reject non-HTTP(S), localhost/private-network, non-image, oversized, or timed-out downloads.
 - Scheduled publishing requires `CRON_SECRET`.
 - Security headers are configured in `next.config.mjs`.
-- Production startup validates required server-side environment variables, including Supabase service credentials, `IP_HASH_SECRET`, and storage provider settings. The scheduled-publishing route requires its own secret and rejects requests when it is unset.
+- A blank deployment serves the installation wizard. An existing installation with invalid credentials or configuration fails closed. Self-hosted configuration is stored in a private file on a persistent volume. Stateless deployments use a private environment secret. The scheduled-publishing route requires its own secret and rejects requests when it is unset.
 - Admin and auth pages receive a per-request CSP nonce from `proxy.ts`; public pages retain static security headers from `next.config.mjs`.
 - Public/admin API routes use a shared response wrapper with `x-request-id`, fixed 5xx client messages, and structured server logs.
 
 ## Known Gaps
 
-- Rate limiting uses the Supabase `rate_limits` RPC when the service role key is available, but falls back to process-local memory during configuration or database outages.
+- Rate limiting uses the selected database, but falls back to process-local memory during configuration or database outages.
 - Dependency monitoring uses Dependabot plus the scheduled/manual `Dependency Audit` workflow. SAST, secret scanning, and container scanning are still repository/platform setup tasks.
 - Automated tests cover key pure logic and security boundaries, but there is no browser E2E suite yet.
 - OAuth/MCP endpoints intentionally preserve protocol-specific response shapes; internal API response envelopes use `{ ok, data/error }`.

@@ -1,18 +1,19 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import type { SiteSettings } from "@/lib/types";
 import type { SettingsRepository, SiteSettingsUpdateInput } from "../types";
 
 export class SupabaseSettingsRepository implements SettingsRepository {
-  constructor(private supabase: SupabaseClient) {}
+  constructor(private supabase: DataClient) {}
 
   async get(): Promise<SiteSettings | null> {
     const { data: settings, error } = await this.supabase
       .from("site_settings")
       .select("*")
       .eq("id", "main")
-      .single();
+      .maybeSingle();
 
-    if (error || !settings) return null;
+    if (error) throw new Error(error.message);
+    if (!settings) return null;
     return settings;
   }
 

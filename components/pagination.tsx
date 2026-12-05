@@ -7,6 +7,7 @@ interface PaginationProps {
   basePath: string;
   mode?: "path" | "query";
   queryParam?: string;
+  query?: Record<string, string>;
 }
 
 function normalizeBasePath(path: string): string {
@@ -20,17 +21,22 @@ export function Pagination({
   basePath,
   mode = "query",
   queryParam = "page",
+  query,
 }: PaginationProps) {
   function createPageUrl(page: number): string {
     const normalizedBasePath = normalizeBasePath(basePath);
+    const params = new URLSearchParams(query);
+    let pathname = normalizedBasePath || "/";
 
     if (mode === "path") {
-      if (page === 1) return normalizedBasePath || "/";
-      return `${normalizedBasePath}/page/${page}`;
+      if (page > 1) pathname = `${normalizedBasePath}/page/${page}`;
+    } else {
+      params.delete(queryParam);
+      if (page > 1) params.set(queryParam, String(page));
     }
 
-    if (page === 1) return normalizedBasePath || "/";
-    return `${normalizedBasePath || "/"}?${queryParam}=${page}`;
+    const search = params.toString();
+    return search ? `${pathname}?${search}` : pathname;
   }
 
   const pages: (number | "ellipsis")[] = [];
@@ -79,6 +85,7 @@ export function Pagination({
             <Link
               key={p}
               href={createPageUrl(p)}
+              aria-current={p === currentPage ? "page" : undefined}
               className={`inline-flex items-center justify-center w-8 h-8 text-[13px] rounded-md transition-colors ${
                 p === currentPage
                   ? "bg-foreground text-background font-medium"

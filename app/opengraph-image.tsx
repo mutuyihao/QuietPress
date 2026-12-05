@@ -1,3 +1,5 @@
+import { connection } from "next/server";
+import { getInstallationConfig } from "@/lib/install/config";
 import { ImageResponse } from "next/og";
 import {
   DEFAULT_SITE_DESCRIPTION,
@@ -15,6 +17,7 @@ export const contentType = "image/png";
 export const runtime = "nodejs";
 
 export default async function OpenGraphImage() {
+  if (!getInstallationConfig()) await connection();
   const settings = await getSiteSettings();
   const title = settings?.site_name || DEFAULT_SITE_NAME;
   const description = settings?.site_description || DEFAULT_SITE_DESCRIPTION;

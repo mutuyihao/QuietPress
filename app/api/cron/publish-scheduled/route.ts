@@ -1,13 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import {
   apiError,
   apiInternalError,
   apiOk,
   withApiRoute,
 } from "@/lib/api-response";
-import { revalidatePostContent } from "@/lib/blog/revalidation";
+import { revalidatePostVisibility } from "@/lib/blog/revalidation";
 import { logAdminAction } from "@/lib/audit-log";
+import { logger } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +36,7 @@ export const GET = withApiRoute(
     }
 
     try {
-      const supabase = createServiceClient();
+      const supabase = createServiceDataClient();
 
       const { data: scheduledPosts, error: updateError } = await supabase
         .from("posts")
@@ -49,13 +50,14 @@ export const GET = withApiRoute(
       }
 
       if (!scheduledPosts || scheduledPosts.length === 0) {
+        logger.info("scheduled publication heartbeat", { published: 0 });
         return apiOk({
           published: 0,
           message: "No scheduled posts to publish",
         });
       }
 
-      revalidatePostContent(...scheduledPosts.map((post) => post.slug));
+      revalidatePostVisibility(scheduledPosts.map((post) => post.slug));
 
       await logAdminAction(supabase, {
         action: "cron.publish_scheduled",
@@ -66,6 +68,10 @@ export const GET = withApiRoute(
         },
         request,
         userId: null,
+      });
+
+      logger.info("scheduled publication heartbeat", {
+        published: scheduledPosts.length,
       });
 
       return apiOk({

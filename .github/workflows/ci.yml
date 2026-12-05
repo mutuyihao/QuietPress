@@ -10,9 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  lint-and-build:
+  quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -30,17 +30,157 @@ jobs:
 
       - run: pnpm test:release
 
+  browser-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+
+      - name: Verify first launch without database credentials
+        run: |
+          node scripts/setup-key.mjs > /dev/null
+          pnpm build
+          node scripts/smoke-install.mjs
+
+      - name: Verify request logs and scheduled publishing observability
+        run: node scripts/smoke-observability.mjs
+
+      - name: Exercise author and reader workflows in Chromium
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
+
+      - name: Preserve browser reports and failure traces
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  d1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the pinned Cloudflare D1 runtime and upgrade contracts
+        run: |
+          npm install --prefix "$RUNNER_TEMP/d1-contract" --no-audit --no-fund miniflare@4.20260730.0
+          QUIETPRESS_TEST_MINIFLARE="$RUNNER_TEMP/d1-contract/node_modules/miniflare" pnpm exec vitest run tests/integration/cloudflare-d1.test.ts
+
+  postgres-supabase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+
       - name: Initialize an isolated Supabase and repeat setup
         run: |
           pnpm dev:setup
           pnpm dev:setup
 
-      - name: Verify post publication in Postgres
+      - name: Verify all SQL contracts against Supabase Postgres
         run: |
           db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
-          psql -X -v ON_ERROR_STOP=1 "$db_url" -f tests/sql/post-publication.sql
+          for contract in tests/sql/*.sql; do
+            psql -X -v ON_ERROR_STOP=1 "$db_url" -f "$contract"
+          done
 
-      - run: pnpm build
+      - name: Prepare isolated native and Supabase upgrade databases
+        run: |
+          db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE ROLE quietpress_ci LOGIN PASSWORD 'fixture_only' NOSUPERUSER NOCREATEDB NOCREATEROLE"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "GRANT quietpress_ci TO CURRENT_USER"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_native_ci OWNER quietpress_ci"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_backup_ci OWNER quietpress_ci"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_cross_ci OWNER quietpress_ci"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_supabase_upgrade_ci"
+          node - "$db_url" >> "$GITHUB_ENV" <<'NODE'
+          const databases = {
+            QUIETPRESS_TEST_POSTGRES_URL: "quietpress_native_ci",
+            QUIETPRESS_TEST_BACKUP_POSTGRES_URL: "quietpress_backup_ci",
+            QUIETPRESS_TEST_CROSS_BACKUP_POSTGRES_URL: "quietpress_cross_ci",
+          };
+          for (const [key, database] of Object.entries(databases)) {
+            const url = new URL(process.argv[2]);
+            url.username = "quietpress_ci";
+            url.password = "fixture_only";
+            url.pathname = `/${database}`;
+            console.log(`${key}=${url.href}`);
+          }
+          const upgradeUrl = new URL(process.argv[2]);
+          upgradeUrl.pathname = "/quietpress_supabase_upgrade_ci";
+          console.log(`QUIETPRESS_TEST_SUPABASE_UPGRADE_URL=${upgradeUrl.href}`);
+          NODE
+
+      # Provision the native owner before any other suite uses that database.
+      - name: Verify native PostgreSQL and owner provisioning
+        run: pnpm exec vitest run tests/lib/postgres.test.ts
+
+      - name: Verify native PostgreSQL admin filtering and pagination
+        run: pnpm exec vitest run tests/lib/admin-post-queries.test.ts
+
+      - name: Verify PostgreSQL backup transactions in their isolated database
+        run: pnpm exec vitest run tests/integration/backup-postgres.test.ts
+
+      - name: Verify SQLite to PostgreSQL to SQLite backup restoration
+        run: pnpm exec vitest run tests/integration/cross-backend-backup.test.ts
+
+      - name: Verify existing Supabase upgrade and read-only migration checks
+        run: pnpm exec vitest run tests/integration/supabase-upgrade-preservation.test.ts
+
+      - name: Build the complete Supabase production configuration
+        run: pnpm build
 
       - name: Exercise the production server with the local database
         run: node --env-file=.env.local scripts/smoke-local.mjs
+
+  # Keep the existing required-check name, but never turn a failed, cancelled,
+  # or skipped validation job into a passing aggregate check.
+  lint-and-build:
+    if: ${{ always() }}
+    needs: [quality, browser-build, d1, postgres-supabase]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every validation job to succeed
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          BROWSER_RESULT: ${{ needs['browser-build'].result }}
+          D1_RESULT: ${{ needs.d1.result }}
+          POSTGRES_RESULT: ${{ needs['postgres-supabase'].result }}
+        run: |
+          echo "quality=$QUALITY_RESULT browser-build=$BROWSER_RESULT d1=$D1_RESULT postgres-supabase=$POSTGRES_RESULT"
+          for result in "$QUALITY_RESULT" "$BROWSER_RESULT" "$D1_RESULT" "$POSTGRES_RESULT"; do
+            if [ "$result" != "success" ]; then
+              echo "Every required validation job must succeed."
+              exit 1
+            fi
+          done

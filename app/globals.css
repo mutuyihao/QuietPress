@@ -367,6 +367,10 @@ html body[data-scroll-locked] .width-before-scroll-bar {
   letter-spacing: 0.005em;
 }
 
+.prose-editorial :is(h1, h2, h3, h4, h5, h6)[id] {
+  scroll-margin-top: 90px;
+}
+
 .prose-editorial h1 {
   font-family: var(--font-serif);
   font-size: 2rem;

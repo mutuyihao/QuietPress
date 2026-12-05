@@ -1,3 +1,5 @@
+import { getInstallationConfig } from "@/lib/install/config";
+import { connection } from "next/server";
 import type { Metadata } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import {
@@ -45,6 +47,7 @@ function getMetadataBase(baseUrl: string | null | undefined): URL {
 }
 
 export async function generateMetadata(): Promise<Metadata> {
+  if (!getInstallationConfig()) await connection();
   const settings = await getSiteSettings();
   const siteName = settings?.site_name || DEFAULT_SITE_NAME;
   const siteDescription =
@@ -103,6 +106,8 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const installed = Boolean(getInstallationConfig());
+  if (!installed) await connection();
   const settings = await getSiteSettings();
   const preconnectOrigins = getPreconnectOrigins();
 
@@ -116,14 +121,14 @@ export default async function RootLayout({
         {preconnectOrigins.map((origin) => (
           <link key={origin} rel="preconnect" href={origin} crossOrigin="" />
         ))}
-        <OrganizationLD settings={settings} />
-        <WebSiteLD settings={settings} />
+        {installed && <OrganizationLD settings={settings} />}
+        {installed && <WebSiteLD settings={settings} />}
       </head>
       <body className="font-sans antialiased min-h-screen flex flex-col">
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           {children}
         </ThemeProvider>
-        {process.env.NODE_ENV === "production" && <Analytics />}
+        {installed && process.env.NODE_ENV === "production" && <Analytics />}
       </body>
     </html>
   );

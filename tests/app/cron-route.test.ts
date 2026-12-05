@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/cron/publish-scheduled/route";
-import { createServiceClient } from "@/lib/supabase/service";
-import { revalidatePostContent } from "@/lib/blog/revalidation";
+import { createServiceDataClient } from "@/lib/db/service";
+import { revalidatePostVisibility } from "@/lib/blog/revalidation";
+import { logger } from "@/lib/logger";
 
-vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
-vi.mock("@/lib/blog/revalidation", () => ({ revalidatePostContent: vi.fn() }));
+vi.mock("@/lib/db/service", () => ({ createServiceDataClient: vi.fn() }));
+vi.mock("@/lib/blog/revalidation", () => ({
+  revalidatePostVisibility: vi.fn(),
+}));
 vi.mock("@/lib/audit-log", () => ({ logAdminAction: vi.fn() }));
+vi.mock("@/lib/logger", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
 
 function publishScheduled(authorization?: string) {
   return GET(
@@ -31,7 +37,7 @@ describe("scheduled publication", () => {
     async (secret, authorization) => {
       vi.stubEnv("CRON_SECRET", secret);
       expect((await publishScheduled(authorization)).status).toBe(401);
-      expect(createServiceClient).not.toHaveBeenCalled();
+      expect(createServiceDataClient).not.toHaveBeenCalled();
     },
   );
 
@@ -43,7 +49,7 @@ describe("scheduled publication", () => {
     const eq = vi.fn(() => ({ lte }));
     const update = vi.fn(() => ({ eq }));
     const from = vi.fn(() => ({ update }));
-    vi.mocked(createServiceClient).mockReturnValue({ from } as never);
+    vi.mocked(createServiceDataClient).mockReturnValue({ from } as never);
 
     const response = await publishScheduled("bearer test-secret");
 
@@ -54,6 +60,28 @@ describe("scheduled publication", () => {
     expect(update).toHaveBeenCalledWith({ status: "published" });
     expect(eq).toHaveBeenCalledWith("status", "scheduled");
     expect(lte).toHaveBeenCalledWith("published_at", expect.any(String));
-    expect(revalidatePostContent).toHaveBeenCalledWith("due");
+    expect(revalidatePostVisibility).toHaveBeenCalledWith(["due"]);
+    expect(logger.info).toHaveBeenCalledWith(
+      "scheduled publication heartbeat",
+      { published: 1 },
+    );
+  });
+
+  it("emits a successful heartbeat even when no article is due", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    const select = vi.fn().mockResolvedValue({ data: [], error: null });
+    vi.mocked(createServiceDataClient).mockReturnValue({
+      from: () => ({
+        update: () => ({ eq: () => ({ lte: () => ({ select }) }) }),
+      }),
+    } as never);
+    const response = await publishScheduled("Bearer test-secret");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: { published: 0 } });
+    expect(logger.info).toHaveBeenCalledWith(
+      "scheduled publication heartbeat",
+      { published: 0 },
+    );
+    expect(revalidatePostVisibility).not.toHaveBeenCalled();
   });
 });

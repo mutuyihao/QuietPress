@@ -13,7 +13,7 @@ import {
   listMcpClients,
   listMcpTokens,
 } from "@/lib/mcp/store";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { DEFAULT_LOCALE } from "@/lib/date-format";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,7 +48,7 @@ export default async function AdminAiAccessPage() {
   let setupError: string | null = null;
 
   try {
-    const service = createServiceClient();
+    const service = createServiceDataClient();
     const [enabled, clients, tokens, logs] = await Promise.all([
       getMcpEnabled(service),
       listMcpClients(service),

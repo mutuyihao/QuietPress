@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DataClient } from "@/lib/db/data-client";
 import { getClientAddress, hashSensitiveValue } from "@/lib/privacy";
 import { logger } from "@/lib/logger";
 
@@ -8,19 +8,16 @@ export interface AdminAuditInput {
   entityId?: string | null;
   metadata?: Record<string, unknown>;
   request?: Request;
-  userId?: string | null;
+  userId: string | null;
 }
 
 export async function logAdminAction(
-  supabase: SupabaseClient,
+  supabase: DataClient,
   input: AdminAuditInput,
 ): Promise<void> {
   try {
-    const userId =
-      input.userId ?? (await supabase.auth.getUser()).data.user?.id ?? null;
-
     const { error } = await supabase.from("admin_audit_logs").insert({
-      user_id: userId,
+      user_id: input.userId,
       action: input.action,
       entity_type: input.entityType,
       entity_id: input.entityId ?? null,

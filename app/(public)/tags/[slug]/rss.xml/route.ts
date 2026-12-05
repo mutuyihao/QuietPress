@@ -1,4 +1,8 @@
-import { getPostsByTag, getSiteSettings, getTagBySlug } from "@/lib/queries";
+import {
+  getRecentPostsByTag,
+  getSiteSettings,
+  getTagBySlug,
+} from "@/lib/queries";
 import { getDefaultSiteUrl, normalizeSiteUrl } from "@/lib/env";
 import { DEFAULT_LOCALE } from "@/lib/date-format";
 import {
@@ -28,7 +32,7 @@ export const GET = withApiRoute<Request, TagRssRouteContext>(
       return new Response("Not Found", { status: 404 });
     }
 
-    const posts = await getPostsByTag(tag.slug);
+    const posts = await getRecentPostsByTag(tag.slug);
     const baseUrl = normalizeSiteUrl(settings?.base_url || getDefaultSiteUrl());
     const siteName = settings?.site_name || DEFAULT_SITE_NAME;
     const siteDescription =

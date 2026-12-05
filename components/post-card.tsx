@@ -1,10 +1,10 @@
 import Link from "next/link";
-import type { PostWithTags } from "@/lib/types";
+import type { PostSummary } from "@/lib/types";
 import { formatDate } from "@/lib/blog-utils";
 import { postPath, tagPath } from "@/lib/route-segments";
 
 interface PostCardProps {
-  post: PostWithTags;
+  post: PostSummary;
   index?: number;
 }
 

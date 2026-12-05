@@ -18,7 +18,7 @@ import {
 import type { PostWithTags } from "@/lib/types";
 
 interface ViewsChartProps {
-  posts: PostWithTags[];
+  posts: Pick<PostWithTags, "id" | "title" | "slug" | "views_count">[];
 }
 
 export function ViewsChart({ posts }: ViewsChartProps) {

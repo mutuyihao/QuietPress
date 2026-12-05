@@ -12,9 +12,23 @@
 - [ ] `pnpm test:run` 通过。
 - [ ] `pnpm test:release` 通过。
 - [ ] 本地 `pnpm build` 通过。
+- [ ] 构建后 `pnpm test:e2e` 通过，草稿恢复、慢保存续写、评论审核和分页均正常。
+- [ ] 多窗口旧版本保存被拒绝，丢失保存响应后同请求重试不会多建文章。
+- [ ] 导入提交后丢响应可用同一操作标识确认，未知结果不删除引用中的图片。
+- [ ] 重命名后已预取的旧链接首次访问即指向新文章，下线内容及历史别名查询立即失效。
+- [ ] `node scripts/smoke-observability.mjs` 验证生产日志、请求标识和计划发布心跳。
+- [ ] 历史提交生成的固定旧版数据库能升级，原管理员密码与内容保留。
+- [ ] 独立测试库完成 SQLite → PostgreSQL → SQLite 的含媒体备份恢复。
+- [ ] 在隔离空站恢复 v2 备份，核对图片、评论回复、修订和旧链接；校验损坏包及非空站均被拒绝。
 - [ ] 构建输出没有动态字体加载超时或远程字体获取失败。
 - [ ] `/api/health` 在目标环境返回 `healthy`。
-- [ ] Vercel 一键部署 bootstrap 成功，或手动 Supabase migration 已执行。
+- [ ] 空配置构建成功，启动后首页进入安装向导，健康检查为 `setup_required`。
+- [ ] 目标后端初始化、重复迁移和重启后登录通过，已有站点保留原管理员与内容。
+- [ ] 迁移前保存可恢复的数据库原生备份、安装配置及媒体，并在副本上完成演练；逐表核对原数据、账号和会话。
+- [ ] `pnpm db:migrate --status` 指向预期安装；升级后 `pnpm db:migrate --check` 返回 0，再次升级不改变数据和版本。
+- [ ] Supabase 手动旧站升级使用 `--upgrade`，不重新创建管理员；没有缺失、未知或校验和不匹配的历史迁移。
+- [ ] MCP 调用方刷新工具定义；创建/更新使用固定 UUID `request_id`，更新携带已读取的 `expected_version`，未知结果重试原参数，版本冲突先核对再提交。
+- [ ] MCP 导入重试保留原 `idempotency_key`、原包与选项，缺参数和冲突错误可指导调用方恢复。
 - [ ] 如果启用 AI/MCP，确认 `/admin/ai-access` 可打开，`/.well-known/oauth-authorization-server` 包含 `registration_endpoint`。
 - [ ] 第一个管理员可以登录 `/admin`。
 - [ ] 新站使用独立的管理员密码，已有站升级后可用原账号登录。
@@ -34,7 +48,9 @@
 
 ## CI 检查
 
-CI 使用 GitHub runner 上的 Docker 和本地 Supabase 完成安装、重复初始化、数据库回归、构建、文章及后台登录检查。生产密钥仅配置在目标环境中。[CI 工作流](../.github/workflows/ci.yml)
+CI 将代码检查、浏览器构建、D1、PostgreSQL/Supabase 分为四个并行任务。保留原 `lint-and-build` 检查名称作为汇总门禁，任何任务失败、取消或跳过都不能通过。浏览器任务始终上传报告，失败时保留 trace 与截图。
+
+GitHub runner 上的本地 Supabase 执行两次初始化、全部 SQL 契约、完整配置构建与生产 smoke；原生 PostgreSQL 使用普通 owner 的 native、backup、cross 三个独立库。另一个最小 Supabase 兼容空库验证真实旧迁移升级、原数据保全和只读检查。SQLite 浏览器站点、Miniflare D1、历史版本升级及跨后端备份均使用隔离夹具。生产密钥只配置在目标环境中。[CI 工作流](../.github/workflows/ci.yml)
 
 ## 部署环境变量
 
@@ -46,12 +62,12 @@ CI 使用 GitHub runner 上的 Docker 和本地 Supabase 完成安装、重复�
 
 发布说明重点：
 
-- QuietPress 是 Next.js + Supabase 个人博客 CMS 模板。
+- QuietPress 支持本地 SQLite、独立 PostgreSQL、Supabase 和 Cloudflare D1。
 - 包含公开文章、标签、关于页、RSS、Sitemap 和后台管理。
 - 后台支持文章、标签、评论、媒体、存储设置和站点设置。
 - 后台支持迁移包导入/导出和 AI/MCP 授权管理。
 - Remote MCP 支持 OAuth PKCE、Dynamic Client Registration、scope 授权、审计和撤销。
-- 图片上传支持 Supabase Storage、S3 兼容服务和 Cloudflare R2。
+- 图片上传支持自托管本地目录、Supabase Storage、S3 兼容服务和 Cloudflare R2。
 - Vercel 一键部署可以自动初始化 Supabase 和第一个管理员账号。
 - 包含 Docker 和 GitHub Actions CI。
 - 包含 Vitest 单元测试门禁，覆盖发布关键纯逻辑和安全边界。

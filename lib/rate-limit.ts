@@ -1,5 +1,6 @@
+import { getInstallationConfig, isReadOnlyPreview } from "@/lib/install/config";
 import type { NextRequest } from "next/server";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { getClientFingerprint } from "@/lib/privacy";
 import { logger } from "@/lib/logger";
 
@@ -110,12 +111,15 @@ export async function checkRateLimitIdentifier(
   const maxRequests = options.maxRequests ?? DEFAULT_MAX_REQUESTS;
   const now = Date.now();
 
-  if (now < durableUnavailableUntil) {
+  if (
+    now < durableUnavailableUntil ||
+    isReadOnlyPreview(getInstallationConfig())
+  ) {
     return checkRateLimit(identifier, { scope, windowMs, maxRequests });
   }
 
   try {
-    const supabase = createServiceClient();
+    const supabase = createServiceDataClient();
     const { data, error } = await supabase.rpc("check_rate_limit", {
       rate_key: `${scope}:${identifier}`,
       window_seconds: Math.max(1, Math.ceil(windowMs / 1000)),

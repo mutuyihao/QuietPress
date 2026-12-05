@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/admin-auth";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import {
   createMcpClient,
   revokeMcpToken,
@@ -31,7 +31,7 @@ function getSelectedScopes(formData: FormData): string[] {
 export async function setMcpEnabledAction(formData: FormData) {
   await requireAdmin();
   const enabled = formData.get("enabled") === "true";
-  const service = createServiceClient();
+  const service = createServiceDataClient();
 
   await setMcpEnabled(service, enabled);
   revalidatePath("/admin/ai-access");
@@ -39,7 +39,7 @@ export async function setMcpEnabledAction(formData: FormData) {
 
 export async function createMcpClientAction(formData: FormData) {
   const { user } = await requireAdmin();
-  const service = createServiceClient();
+  const service = createServiceDataClient();
   const name = String(formData.get("name") || "").trim();
   if (!name) {
     throw new Error("Client name is required.");
@@ -62,7 +62,7 @@ export async function setMcpClientEnabledAction(formData: FormData) {
   const enabled = formData.get("enabled") === "true";
   if (!clientId) throw new Error("client_id is required.");
 
-  const service = createServiceClient();
+  const service = createServiceDataClient();
   await setMcpClientEnabled(service, clientId, enabled);
   revalidatePath("/admin/ai-access");
 }
@@ -72,7 +72,7 @@ export async function revokeMcpTokenAction(formData: FormData) {
   const tokenId = String(formData.get("token_id") || "");
   if (!tokenId) throw new Error("token_id is required.");
 
-  const service = createServiceClient();
+  const service = createServiceDataClient();
   await revokeMcpToken(service, tokenId);
   revalidatePath("/admin/ai-access");
 }

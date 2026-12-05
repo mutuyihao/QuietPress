@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
 import { logger } from "@/lib/logger";
+import {
+  currentRequestContext,
+  requestIdFor,
+  requestLogPolicy,
+  requestOperationMetrics,
+  withRequestObservation,
+} from "@/lib/observability";
 
 export interface ApiErrorBody {
   ok: false;
@@ -33,13 +40,6 @@ export type ApiRouteHandler<
 
 const DEFAULT_INTERNAL_ERROR_MESSAGE = "服务器内部错误，请稍后重试。";
 
-function newApiRequestId(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ||
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-  );
-}
-
 function errorCodeFromRoute(routeName: string): string {
   return `${routeName
     .replace(/[^a-zA-Z0-9]+/g, "_")
@@ -48,8 +48,6 @@ function errorCodeFromRoute(routeName: string): string {
 }
 
 function attachRequestId(response: Response, requestId: string): Response {
-  if (response.headers.has("x-request-id")) return response;
-
   try {
     response.headers.set("x-request-id", requestId);
     return response;
@@ -91,8 +89,9 @@ export function apiInternalError(
   code: string,
   err: unknown,
   message = DEFAULT_INTERNAL_ERROR_MESSAGE,
-  requestId = newApiRequestId(),
+  requestId = currentRequestContext()?.requestId ?? requestIdFor(),
 ): NextResponse<ApiErrorBody> {
+  requestId = currentRequestContext()?.requestId ?? requestIdFor(requestId);
   logger.error("api internal error", { code, requestId, err });
 
   return apiError(code, `${message} (ref: ${requestId})`, 500, {
@@ -111,44 +110,41 @@ export function withApiRoute<
     routeContext: TRouteContext,
   ): Promise<Response> {
     const startedAt = Date.now();
-    const requestId = request.headers.get("x-request-id") || newApiRequestId();
-
-    try {
-      const response = attachRequestId(
-        await handler(request, routeContext, {
+    const requestId = requestIdFor(request.headers.get("x-request-id"));
+    return withRequestObservation(routeName, requestId, async () => {
+      const clockStart = performance.now();
+      let response: Response;
+      try {
+        response = await handler(request, routeContext, {
           requestId,
           routeName,
           startedAt,
-        }),
-        requestId,
-      );
-      const finalRequestId = response.headers.get("x-request-id") || requestId;
-      const durationMs = Date.now() - startedAt;
-
-      if (response.status >= 500) {
-        logger.error("api route completed with server error", {
-          route: routeName,
-          status: response.status,
-          requestId: finalRequestId,
-          durationMs,
         });
-      } else if (response.status >= 400) {
-        logger.warn("api route completed with client error", {
+      } catch (err) {
+        response = apiInternalError(
+          errorCodeFromRoute(routeName),
+          err,
+          DEFAULT_INTERNAL_ERROR_MESSAGE,
+          requestId,
+        );
+      }
+      response = attachRequestId(response, requestId);
+      const durationMs = Math.max(0, performance.now() - clockStart);
+      const policy = requestLogPolicy(response.status, durationMs);
+      if (policy) {
+        logger[policy.level]("api request completed", {
           route: routeName,
           status: response.status,
-          requestId: finalRequestId,
-          durationMs,
+          requestId,
+          durationMs: Math.round(durationMs * 100) / 100,
+          captureReason: policy.captureReason,
+          sampleRate: policy.sampleRate,
+          slow: policy.slow,
+          operationMetrics: requestOperationMetrics(),
         });
       }
 
       return response;
-    } catch (err) {
-      return apiInternalError(
-        errorCodeFromRoute(routeName),
-        err,
-        DEFAULT_INTERNAL_ERROR_MESSAGE,
-        requestId,
-      );
-    }
+    });
   };
 }

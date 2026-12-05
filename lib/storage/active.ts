@@ -1,3 +1,4 @@
+import type { DataClient } from "@/lib/db/data-client";
 import { getImageUploadConfig } from "@/lib/image-upload-config";
 import type { SiteSettings } from "@/lib/types";
 import {
@@ -6,7 +7,10 @@ import {
   normalizeStorageProvider,
   type StorageProviderName,
 } from "@/lib/storage";
-import type { StorageProvider } from "@/lib/storage/types";
+import type {
+  StorageProvider,
+  ResolveStorageProvider,
+} from "@/lib/storage/types";
 
 export interface ActiveStorage {
   providerName: StorageProviderName;
@@ -14,32 +18,15 @@ export interface ActiveStorage {
   settings: SiteSettings | null;
 }
 
-type SupabaseLike = {
-  from: (table: string) => {
-    select: (columns: string) => {
-      eq: (
-        column: string,
-        value: string,
-      ) => {
-        maybeSingle: () => Promise<{
-          data: SiteSettings | null;
-          error: unknown;
-        }>;
-      };
-    };
-  };
-};
-
 export async function getActiveStorage(
-  supabaseClient: unknown,
+  db: DataClient,
+  resolveStorage: ResolveStorageProvider = getStorageProvider,
 ): Promise<ActiveStorage> {
-  const supabase = supabaseClient as SupabaseLike;
-
-  const { data: settings } = await supabase
+  const { data: settings } = await db
     .from("site_settings")
     .select("*")
     .eq("id", "main")
-    .maybeSingle();
+    .maybeSingle<SiteSettings>();
 
   const providerName = normalizeStorageProvider(
     settings?.storage_provider || process.env.STORAGE_PROVIDER || "supabase",
@@ -54,7 +41,7 @@ export async function getActiveStorage(
 
   return {
     providerName,
-    provider: await getStorageProvider(providerName),
+    provider: await resolveStorage(providerName),
     settings,
   };
 }

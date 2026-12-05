@@ -1,8 +1,78 @@
 # 设置与部署
 
-本文档描述本地开发、Supabase 初始化、Vercel 一键部署、Docker 和故障排查。所有命令默认在项目根目录运行。
+## 首次安装
 
-## 本地开发
+1. 在项目目录运行 `corepack pnpm install --frozen-lockfile`。自托管用 `corepack pnpm setup:key` 从服务器取得安装密钥，随后用 `corepack pnpm dev` 启动。本地 SQLite 需要 Node.js 22.13 或更新版本的 22.x。
+2. 打开首页，空站会进入 `/install`。选择数据库，再填写站点的实际访问地址、站名、管理员邮箱、至少 12 个字符的密码和安装密钥。向导完成迁移并创建管理员，安装完成后进入登录页。
+3. 重启时继续使用同一数据目录。默认位置为项目下的 `.quietpress/`，也可将 `QUIETPRESS_DATA_DIR` 设为持久卷的绝对路径。安装密钥、运行配置及 SQLite 文件由服务账号私有保存。本地媒体位于该目录的 `media/`。
+4. 向导使用一次安装锁。连接或权限错误可修正后用相同的管理员凭据重试。安装进程意外退出时，操作系统会释放文件锁，重启后可继续。已有安装文件或环境配置的站点将关闭安装入口。
+
+| 安装选项      | 数据位置和权限                                                                                                                                                  | 媒体                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| 本地 SQLite   | 自动在持久卷创建 `quietpress.sqlite`，适合单机部署                                                                                                              | 默认本地目录                                 |
+| PostgreSQL    | PostgreSQL 13+；可使用有建 schema 权限的普通账号，或请 DBA 预建归该账号所有的 `quietpress` schema。其余业务表与数据库角色由原系统管理。远程连接建议启用证书校验 | 持久卷上默认本地目录，平台密钥模式可配 R2/S3 |
+| Supabase      | 项目 URL、publishable/anon key、secret/service role key 和 Postgres 连接串应指向同一项目。连接串用于安装和升级，管理员密码通过 Supabase Auth 管理               | 默认 Supabase Storage                        |
+| Cloudflare D1 | 创建 D1 数据库，在账户控制台取得账户 ID、库 ID 和限于目标账户的 D1 写入令牌。Node 应用通过 D1 REST API 连接，托管主机和数据库可分别选择                         | 可稍后连接 R2/S3，先完成安装和写作           |
+
+### 先安装程序，再手动迁移数据库
+
+`corepack pnpm db:migrate` 会读取现有安装配置，执行该后端的 schema 升级。命令不会在目标缺失时默默建立空库：首次预建需明确提供数据库类型和 `--initialize`，稍后再通过浏览器创建管理员。原生 SQL 后端按版本和名称核对账本与必要结构；Supabase 按 SQL 文件名与校验和核对连续账本。重复升级会保留已有内容。
+
+```sh
+# 先在本机准备 SQLite，再启动欢迎页
+corepack pnpm db:migrate sqlite --initialize
+corepack pnpm setup:key
+corepack pnpm dev
+```
+
+也可以在 Git 忽略的 `.env.local` 中提供 `QUIETPRESS_DATABASE_URL`，运行 `corepack pnpm db:migrate postgres --initialize` 预建自己的 PostgreSQL 数据库表。首次安装时在向导中选择相同连接。现有 D1 站使用 `corepack pnpm db:migrate d1`。Supabase 站升级时需临时提供 `POSTGRES_URL_NON_POOLING`，旧站的基线登记见下文。
+
+已有站点先在副本上验证升级，并保留可恢复的数据库原生备份、安装配置与媒体。SQLite 使用在线备份接口或在停写后制作完整快照，不能只复制正在写入的 `.sqlite` 文件而遗漏 WAL。原始备份包含账号与密钥，应放在服务账号私有目录中；v2 内容备份不包含账号、会话和操作回执，不能替代整库回滚备份。
+
+```sh
+# 只读查看目标和待执行迁移
+corepack pnpm db:migrate --status
+# 完成备份及副本演练后，升级当前安装
+corepack pnpm db:migrate
+# 迁移门禁：没有待执行迁移，账本校验通过
+corepack pnpm db:migrate --check
+```
+
+`--status` 不建表、不建库，合法的待升级、空库或缺失状态也可返回退出码 0。`--check` 仅在账本达到当前版本并通过检查时返回 0；待升级、空库、缺失或无账本返回 2；配置、账本或结构错误返回 1。原生后端还检查必要表列、索引与版本触发器；Supabase 检查 schema 存在性、账本连续性和 SQL 校验和，函数行为仍需 SQL 契约与接口回归确认。没有安装配置时需明确数据库类型。原生旧账本没有历史 SQL 校验和，结构校验不等于证明过去执行过完全一致的 SQL。
+
+这些命令负责建表与升级表结构。把内容从 SQLite 搬到 PostgreSQL 等另一后端时，先初始化目标站，再从原站后台导出 v1 迁移包，在目标站预检和导入。v1 包含文章、标签、设置和媒体 URL，导入媒体期间需要原文件可由目标服务器通过公开 HTTP(S) 访问。从本机开始迁移时，引用 localhost 或私网的图片应先复制到目标存储并更新链接。评论、修订和管理员账号各自保留在原数据库。
+
+本轮更新包含原生 SQL schema 版本 3、4，以及 Supabase 的 `202612050001` 至 `202612050005` 迁移。已有站点需要按账本执行全部待应用迁移，才能使用内容版本、保存/导入回执和新的读取 RPC。历史迁移文件保持不变；不要手工修改账本来跳过升级。
+
+v1 导入的每次操作使用固定 `operationId`，把导入计数、媒体清单和内容一起提交。响应丢失时用同一操作标识和原始包、选项重试，服务端会先核对回执。页面会锁住未确认的请求，刷新后可从本标签页存储恢复；浏览器存储空间不足时会提示下载操作信息。结果未知时图片会保留，只有确认回滚或确认其他尝试已经提交，才清理本次尝试的文件。遇到清理失败，先保存页面的操作信息并核对媒体库；“内容已确认”不表示失败的文件清理已自动完成。
+
+### 可离线恢复的内容备份
+
+后台“内容迁移与备份”中的“完整备份”生成 `quietpress-backup-v2.json`。与 v1 内容合并工具不同，v2 保存文章、标签及关联、评论回复、修订、旧 slug、订阅记录、阅读事件，以及当前媒体库和文章/关于页/历史修订引用的原始图片。图片和内容清单带 SHA-256 校验；任何图片读取失败都会中止导出，不提供缺图的成功备份。本地图片直接从存储读取，无须将 localhost 暴露到公网。
+
+恢复步骤：先初始化一个空站并配置其媒体存储，在迁移页面选择 v2 文件，核对数量后点击“确认恢复到空站”。服务端先校验文件和关联，再上传图片，最后以单次数据库事务写入内容。目标站已有文章、标签或订阅记录时拒绝恢复；需要合并到已有站点时继续使用 v1。恢复保留目标站域名、管理员、存储和 OAuth 配置；源文章和修订归属目标管理员，保留原来的作者显示名称。备份不包含账号密码、安装密钥、OAuth 令牌和审计日志。
+
+保存版本令牌和操作回执属于当前部署状态，不进入 v2 内容备份。旧 v2 文件仍可恢复；目标文章会取得新版本，原浏览器中的旧草稿不能借旧版本号静默覆盖恢复后的内容。
+
+单包上限 64 MiB，每张图片 10 MiB，每张内容表最多 50,000 条。部署平台/反向代理可能有更低的上传或执行时限；大站应使用数据库及对象存储原生快照。D1 还受单行 2 MB 和整批 30 秒时限约束，超过行容量的包会在上传媒体前拒绝。[D1 限制](https://developers.cloudflare.com/d1/platform/limits/)
+
+如果数据库已提交但网络响应丢失，恢复接口会报告“结果尚无法确认”并保留上传图片；先核对目标站内容再重试，避免误删已被文章使用的图片。备份含评论邮箱等私密内容，应按站点数据保管。
+
+已有 Supabase 站点须先执行新增的 `202612040002_portable_backup.sql` 迁移；沿用上文或旧站升级流程，不能仅替换应用代码。SQLite、原生 PostgreSQL 和 D1 的备份读写复用现有内容表。
+
+### 回归测试
+
+`pnpm test:release` 运行格式、Lint、类型与 Vitest 检查。测试为每个文件使用临时安装目录并隔离部署凭据，不读取开发者现有站点；数据库集成测试仅使用显式指定的测试连接。
+
+先 `pnpm build`，再运行 `pnpm test:e2e`。浏览器测试在 `127.0.0.1:3217` 启动独立的生产 standalone 服务，自动安装临时 SQLite 站点并在退出时删除测试数据。macOS 本机使用已安装的 Chrome；CI 使用 `pnpm exec playwright install --with-deps chromium` 安装 Chromium。覆盖编辑发布、旧文草稿恢复、保存期间续写、评论提交审核、评论/媒体分页及完整备份下载。测试会复制静态资源到 standalone 输出，现有开发站点和媒体目录不参与测试。
+
+### 先发布到 Vercel，再选择数据库
+
+README 的 Deploy 按钮支持先发布空站。准备安装时，在目标 Vercel 环境添加私密变量 `QUIETPRESS_SETUP_TOKEN`（可用 `openssl rand -hex 32` 生成）并重新部署使其生效。在欢迎页选择数据库，用该密钥完成初始化。将完成页生成的**整段 JSON** 保存为目标环境私密变量 `QUIETPRESS_INSTALLATION`，重新部署后即可登录。此时可移除安装密钥。各 Preview 和 Production 环境应使用各自的数据库及密钥。
+
+Vercel 实例的本地文件系统不适合持久保存数据库或配置，因此向导在此模式下提供托管数据库选项。其它只读或多实例部署可设置 `QUIETPRESS_CONFIG_STORE=environment` 走同一流程。自托管持久卷模式会自动写入运行配置。[Vercel 文件系统说明](https://vercel.com/docs/functions/runtimes)
+
+## 使用本地 Supabase 开发
 
 准备 Node.js 22、pnpm 10.28.2 和运行中的 Docker，在仓库根目录运行：
 
@@ -16,9 +86,9 @@ pnpm dev
 
 也可以用独立的云端开发库：按 `.env.example` 将该库的连接和初始管理员配置写到 `.env.local`，首次运行 `node --env-file=.env.local scripts/bootstrap-vercel.mjs --apply`，然后运行 `pnpm dev`。这条路径无需本机 Docker。
 
-## Vercel 新站
+## 使用 Vercel Supabase 集成自动安装
 
-1. 点击 README 的 Deploy 按钮，选择 Git 仓库和一个新的 Supabase Marketplace 资源。
+1. 在 Vercel 导入 Git 仓库，选择一个新的 Supabase Marketplace 资源并配置下列变量。
 2. 填写 `ADMIN_EMAIL`、`INITIAL_ADMIN_PASSWORD`（本站独立密码，至少 12 个字符）和 `IP_HASH_SECRET`（用 `openssl rand -hex 32` 生成，并保留它）。Supabase 集成提供公开 URL、公开 key、服务端 key 和 `POSTGRES_URL_NON_POOLING`。
 3. 首次 Production 发布会应用数据库迁移并创建管理员。打开 `/auth/login` 登录，再访问 `/api/health` 核对 `data.status` 和 `data.commit`。已有管理员后，可以从 Vercel 环境变量中移除初始密码。
 4. 绑定自定义域名后，为 Production 设置 `NEXT_PUBLIC_SITE_URL` 并用当前代码重新部署，同时在 Supabase 配置相应 Auth URL。启用计划发布时设置 `CRON_SECRET`。
@@ -31,7 +101,9 @@ pnpm dev
 | Vercel Preview    | 专用测试项目或 Supabase 测试分支 | PR 触发预览构建        |
 | Vercel Production | 原站的生产 Supabase 和存储       | 生产分支新提交触发发布 |
 
-给 Preview 单独配置 Supabase URL、公开 key、服务端 key、存储及 `IP_HASH_SECRET`，并检查集成变量的环境范围。Preview 构建跳过迁移，预览后台执行的发布、上传等操作仍会写到它配置的目标。新测试库需要先初始化，每当 PR 引入新迁移，也需要在这个测试库先执行一次。可以把**测试库**的目标连接和初始化凭据写入 Git 忽略的 `.env.preview.local`，然后运行：
+Vercel Preview 仅配置 Supabase URL、公开 key 和 `IP_HASH_SECRET` 时会展示只读博客，可以阅读文章、搜索和查看已审核评论。写入、后台登录、安装和定时任务在此模式下关闭。
+
+要测试完整后台，请给 Preview 单独配置测试库的 Supabase URL、公开 key、服务端 key、存储及 `IP_HASH_SECRET`，并检查集成变量的环境范围。Preview 构建跳过迁移，预览后台执行的发布、上传等操作仍会写到它配置的目标。新测试库需要先初始化，每当 PR 引入新迁移，也需要在这个测试库先执行一次。可以把**测试库**的目标连接和初始化凭据写入 Git 忽略的 `.env.preview.local`，然后运行：
 
 ```sh
 node --env-file=.env.preview.local scripts/bootstrap-vercel.mjs --apply
@@ -48,10 +120,11 @@ node --env-file=.env.preview.local scripts/bootstrap-vercel.mjs --apply
 
    ```sh
    node --env-file=.env.production.local scripts/bootstrap-vercel.mjs --baseline-through "已核对的最后一个迁移文件名.sql"
-   node --env-file=.env.production.local scripts/bootstrap-vercel.mjs --apply
+   node --env-file=.env.production.local scripts/bootstrap-vercel.mjs --upgrade
    ```
 
-5. 将测试通过的提交合入生产分支。生产域名切换后，核对 `/api/health` 的 commit、后台版本、已有文章和媒体，试发一篇文章。Vercel 的 Redeploy 通常重建被选中的提交，需要选择包含修复的 SHA。回滚应用版本时数据库仍保留已经执行的迁移。
+5. 执行 `node --env-file=.env.production.local scripts/bootstrap-vercel.mjs --check` 确认没有待执行迁移；可用 `--status` 只读查看待升级项。已有 Supabase 站点手动升级使用 `--upgrade`，仅升级数据库，不创建或重置管理员；`--apply` 和无参 Vercel 自动入口保留首次初始化及中断恢复语义。后两者会沿用已有管理员，但在 schema 已提交、管理员尚未创建时仍会继续首次账号配置；核对旧站升级时应使用 `--upgrade`。
+6. 将测试通过的提交合入生产分支。生产域名切换后，核对 `/api/health` 的 commit、后台版本、已有文章和媒体，试发一篇文章。Vercel 的 Redeploy 通常重建被选中的提交，需要选择包含修复的 SHA。回滚应用版本时数据库仍保留已经执行的迁移。旧版原生迁移器会拒绝更高版本账本，本轮没有降级迁移；需要整库恢复时先停写，确认保留升级后的新增数据，再恢复迁移前备份并使用匹配的旧程序，不能手工删账本来伪装降级。
 
 ## 必需环境变量
 
@@ -111,12 +184,15 @@ CRON_SECRET=your-cron-secret
 
 ## Docker
 
-```powershell
-docker build --secret id=quietpress_env,src=.env.production.local -t quietpress .
-docker run --env-file .env.production.local -p 3000:3000 quietpress
+```sh
+docker build -t quietpress .
+docker run -d --name quietpress -p 3000:3000 -v quietpress-data:/app/.quietpress quietpress
+docker exec quietpress node scripts/setup-key.mjs
 ```
 
-提前用 `--apply` 初始化目标库。上述文件包含目标环境的配置，构建时的 Supabase 地址应能从容器访问。公开配置会随 Next.js 预渲染结果进入镜像。Dockerfile 使用 BuildKit 临时挂载配置、输出 standalone 镜像，并通过 `/api/health` 做健康检查。
+打开首页输入容器内取得的安装密钥。换镜像时复用 `quietpress-data` 卷。镜像内已包含迁移工具；先运行 `docker exec quietpress node .quietpress-tools/migrate.cjs --status`，备份并演练后用不带模式参数的同一命令升级，最后用 `--check` 验证。
+
+已有 Supabase 站如需在构建时预渲染内容，仍可传入 `docker build --secret id=quietpress_env,src=.env.production.local -t quietpress .`，运行容器时使用对应的 `--env-file`。构建密钥通过 BuildKit 临时挂载。
 
 ## 首次管理员故障排查
 

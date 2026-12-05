@@ -1,25 +1,14 @@
-import { getPublishedPosts, getAllTags, getSiteSettings } from "@/lib/queries";
+import { connection } from "next/server";
+import { getInstallationConfig } from "@/lib/install/config";
+import { getSitemapEntries, getAllTags, getSiteSettings } from "@/lib/queries";
 import { getDefaultSiteUrl, normalizeSiteUrl } from "@/lib/env";
 import { postPath, tagPath } from "@/lib/route-segments";
 import type { MetadataRoute } from "next";
 
-const SITEMAP_PAGE_SIZE = 500;
-
-async function getAllPublishedPostsForSitemap() {
-  const firstPage = await getPublishedPosts(1, SITEMAP_PAGE_SIZE);
-  const posts = [...firstPage.items];
-
-  for (let page = 2; page <= firstPage.totalPages; page += 1) {
-    const result = await getPublishedPosts(page, SITEMAP_PAGE_SIZE);
-    posts.push(...result.items);
-  }
-
-  return posts;
-}
-
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if (!getInstallationConfig()) await connection();
   const [posts, tags, settings] = await Promise.all([
-    getAllPublishedPostsForSitemap(),
+    getSitemapEntries(),
     getAllTags(),
     getSiteSettings(),
   ]);

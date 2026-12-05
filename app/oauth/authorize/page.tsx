@@ -11,7 +11,7 @@ import {
   getMcpResourceUrl,
   isRegisteredRedirectUri,
 } from "@/lib/mcp/oauth";
-import { createServiceClient } from "@/lib/supabase/service";
+import { createServiceDataClient } from "@/lib/db/service";
 import { getDefaultSiteUrl } from "@/lib/env";
 import { getAdminSession } from "@/lib/admin-auth";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,7 @@ export default async function OAuthAuthorizePage({
   let selectedScopes: string[] = [];
 
   try {
-    const service = createServiceClient();
+    const service = createServiceDataClient();
     const enabled = await getMcpEnabled(service);
     if (!enabled) throw new Error("Remote MCP is disabled.");
     if (params?.response_type !== "code")

@@ -17,6 +17,7 @@ export interface Post {
   published_at: string | null;
   created_at: string;
   updated_at: string;
+  content_version?: string;
   author_id: string | null;
 }
 
@@ -43,6 +44,30 @@ export interface PostWithTags extends Post {
   tags: Tag[];
 }
 
+export type PostSummaryTag = Pick<Tag, "id" | "name" | "slug">;
+
+export type PostSummary = Pick<
+  Post,
+  | "id"
+  | "title"
+  | "slug"
+  | "excerpt"
+  | "status"
+  | "reading_time_minutes"
+  | "views_count"
+  | "published_at"
+  | "created_at"
+  | "updated_at"
+  | "content_version"
+> & { tags: PostSummaryTag[] };
+
+export type SearchPostResult = Pick<
+  Post,
+  "id" | "title" | "slug" | "excerpt" | "created_at" | "published_at"
+> & { tags: PostSummaryTag[] };
+
+export type SitemapEntry = Pick<Post, "slug" | "updated_at">;
+
 export interface SiteSettings {
   id: string;
   site_name: string;
@@ -51,7 +76,7 @@ export interface SiteSettings {
   author_name: string;
   default_og_image_url: string | null;
   comments_enabled: boolean;
-  storage_provider: "supabase" | "s3" | "r2";
+  storage_provider: "supabase" | "s3" | "r2" | "local";
   storage_quota_mb: number | null;
   image_upload_max_size_mb: number;
   image_compression_enabled: boolean;
