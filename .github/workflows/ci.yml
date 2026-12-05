@@ -117,6 +117,7 @@ jobs:
         run: |
           db_url=$(pnpm dlx supabase@2.122.1 status --output json | jq -er '.DB_URL')
           psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE ROLE quietpress_ci LOGIN PASSWORD 'fixture_only' NOSUPERUSER NOCREATEDB NOCREATEROLE"
+          psql -X -v ON_ERROR_STOP=1 "$db_url" -c "GRANT quietpress_ci TO CURRENT_USER"
           psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_native_ci OWNER quietpress_ci"
           psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_backup_ci OWNER quietpress_ci"
           psql -X -v ON_ERROR_STOP=1 "$db_url" -c "CREATE DATABASE quietpress_cross_ci OWNER quietpress_ci"
