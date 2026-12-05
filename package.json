@@ -88,7 +88,7 @@
     "sharp": "0.34.5",
     "shiki": "^4.2.0",
     "sonner": "^1.7.1",
-    "tailwind-merge": "^3.3.1",
+    "tailwind-merge": "^3.6.0",
     "vaul": "^1.1.2",
     "zod": "^3.24.1"
   },
