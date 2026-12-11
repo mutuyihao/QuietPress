@@ -70,8 +70,10 @@ describe.skipIf(!url)(
       const keys =
         columns ??
         Object.fromEntries(
+          // sql_identifier is an information_schema domain. Aggregate its
+          // text values so driver domain-array decoding cannot change shape.
           (
-            await sql`SELECT table_schema,table_name,array_agg(column_name ORDER BY ordinal_position) AS columns FROM information_schema.columns WHERE table_schema IN ('public','auth','storage') GROUP BY table_schema,table_name ORDER BY table_schema,table_name`
+            await sql`SELECT table_schema,table_name,array_agg(column_name::text ORDER BY ordinal_position) AS columns FROM information_schema.columns WHERE table_schema IN ('public','auth','storage') GROUP BY table_schema,table_name ORDER BY table_schema,table_name`
           ).map((row) => [
             `${row.table_schema}.${row.table_name}`,
             row.columns as string[],
