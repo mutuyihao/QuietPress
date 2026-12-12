@@ -27,6 +27,18 @@ describe("portable content exports", () => {
   afterEach(() => fixture.sqlite.close());
   const client = () => createD1DataClient(fixture.db, "admin");
 
+  it("includes images found only in the about page in the v1 media inventory", async () => {
+    await fixture.db.query("UPDATE site_settings SET about_content=?", [
+      "![about](https://source.example/portrait.png)",
+    ]);
+    const exported = await createQuietPressExport(client());
+    expect(exported.meta.counts.media).toBe(1);
+    expect(exported.media[0]).toMatchObject({
+      url: "https://source.example/portrait.png",
+      post_slug: null,
+    });
+  });
+
   it("distinguishes an empty site from an unavailable source", async () => {
     const empty = await createQuietPressExport(client());
     expect(empty.meta.counts).toEqual({ posts: 0, tags: 0, media: 0 });

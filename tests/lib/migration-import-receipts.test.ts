@@ -122,6 +122,59 @@ const run = (
 ) => importQuietPressPackage({ rpc } as never, data, opts, undefined, identity);
 
 describe("migration durable receipts and attempt-owned media", () => {
+  it("finds and rewrites images missing from an older v1 about-page inventory", async () => {
+    const rpc = vi.fn(async (name: string, args: Args) =>
+      name === "quietpress_import_receipt"
+        ? { data: null, error: null }
+        : { data: receipt(args), error: null },
+    );
+    await run(
+      rpc,
+      {
+        ...packageData,
+        meta: { ...packageData.meta, counts: { posts: 0, tags: 0, media: 0 } },
+        media: [],
+        posts: [],
+        settings: {
+          site_name: "Source",
+          site_description: "",
+          base_url: null,
+          author_name: "",
+          default_og_image_url: null,
+          comments_enabled: true,
+          image_upload_max_size_mb: 10,
+          image_compression_enabled: true,
+          image_compression_quality: 80,
+          image_max_width: 1920,
+          image_max_height: 1920,
+          social_links: {},
+          about_content: "![portrait](" + sourceUrl + ")",
+        },
+      },
+      { ...options, importSettings: true },
+    );
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[1][1].payload).toMatchObject({
+      settings: {
+        about_content:
+          "![portrait](https://cdn.example/" +
+          upload.mock.calls[0][3] +
+          "/asset.png)",
+      },
+    });
+  });
+
+  it("cleans up uploaded files before a database write if the new image URL cannot round trip", async () => {
+    upload.mockImplementationOnce(async (_body, _name, _type, folder) => ({
+      path: folder + "/asset.png",
+      url: "https://cdn.example/unbalanced).png",
+    }));
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
+    await expect(run(rpc)).rejects.toBeInstanceOf(MigrationImportRejectedError);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(upload.mock.calls[0][3] + "/asset.png");
+  });
+
   it.each(["error", "throw"])(
     "recovers a committed import after a lost response (%s) and skips all uploads on replay",
     async (failureMode) => {

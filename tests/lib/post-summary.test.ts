@@ -169,12 +169,15 @@ describe("article summary read models", () => {
         return fixture.db.batch(statements);
       },
     };
+    await fixture.db.query("UPDATE posts SET noindex=1 WHERE slug='post-17'");
     const result = await createRepositories(
       createD1DataClient(observed, "public"),
     ).posts.listSitemap();
-    expect(result).toHaveLength(1006);
-    expect(new Set(result.map((post) => post.slug)).size).toBe(1006);
-    expect(result.some((post) => ["b", "c"].includes(post.slug))).toBe(false);
+    expect(result).toHaveLength(1005);
+    expect(new Set(result.map((post) => post.slug)).size).toBe(1005);
+    expect(
+      result.some((post) => ["b", "c", "post-17"].includes(post.slug)),
+    ).toBe(false);
     expect(
       result.every(
         (post) => Object.keys(post).sort().join(",") === "slug,updated_at",

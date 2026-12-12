@@ -19,6 +19,7 @@ import {
 } from "@/lib/image-upload-config";
 import { useLocalDraft } from "@/hooks/use-local-draft";
 import type { PostDraftValues } from "@/lib/local-post-draft";
+import { scheduleInstant } from "@/lib/post-schedule";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,6 +35,8 @@ interface PostEditorProps {
   post?: PostWithTags;
   allTags: Tag[];
   uploadConfig?: ImageUploadConfig;
+  siteUrl?: string;
+  cronConfigured?: boolean;
   children?: ReactNode;
 }
 
@@ -45,6 +48,9 @@ function postDraftValues(post: PostWithTags): PostDraftValues {
     coverImageUrl: post.cover_image_url ?? "",
     selectedTags: post.tags.map((tag) => tag.id),
     status: post.status,
+    ...(post.status === "scheduled"
+      ? { scheduledAt: scheduleInstant(post.published_at) }
+      : {}),
     seoTitle: post.seo_title ?? "",
     seoDescription: post.seo_description ?? "",
     canonicalUrl: post.canonical_url ?? "",
@@ -56,6 +62,8 @@ export function PostEditor({
   post,
   allTags,
   uploadConfig = DEFAULT_IMAGE_UPLOAD_CONFIG,
+  siteUrl,
+  cronConfigured = false,
   children,
 }: PostEditorProps) {
   const router = useRouter();
@@ -73,6 +81,9 @@ export function PostEditor({
   const [content, setContent] = useState(post?.content_markdown || "");
   const [excerpt, setExcerpt] = useState(post?.excerpt || "");
   const [status, setStatus] = useState<PostStatus>(post?.status ?? "draft");
+  const [scheduledAt, setScheduledAt] = useState(
+    post?.status === "scheduled" ? scheduleInstant(post.published_at) : "",
+  );
   const [editorRevision, setEditorRevision] = useState(0);
   const submitting = useRef(false);
   const [coverImageUrl, setCoverImageUrl] = useState(
@@ -88,6 +99,10 @@ export function PostEditor({
     post?.tags.map((tag) => tag.id) || [],
   );
 
+  const [rejectedTags, setRejectedTags] = useState<string[]>([]);
+  const unavailableTags = selectedTags.filter(
+    (id) => rejectedTags.includes(id) || !allTags.some((tag) => tag.id === id),
+  );
   const values: PostDraftValues = {
     title,
     content,
@@ -95,6 +110,7 @@ export function PostEditor({
     coverImageUrl,
     selectedTags,
     status,
+    ...(status === "scheduled" ? { scheduledAt } : {}),
     seoTitle,
     seoDescription,
     canonicalUrl,
@@ -113,6 +129,7 @@ export function PostEditor({
       setCoverImageUrl(restored.coverImageUrl);
       setSelectedTags(restored.selectedTags);
       setStatus(restored.status);
+      setScheduledAt(restored.scheduledAt ?? "");
       setSeoTitle(restored.seoTitle);
       setSeoDescription(restored.seoDescription);
       setCanonicalUrl(restored.canonicalUrl);
@@ -170,7 +187,12 @@ export function PostEditor({
     formData.append("title", submitted.title);
     formData.append("content_markdown", submitted.content);
     formData.append("excerpt", submitted.excerpt);
-    if (pending.submitStatus) formData.append("status", submitted.status);
+    if (pending.submitStatus) {
+      formData.append("status", submitted.status);
+      if (submitted.status === "scheduled")
+        formData.append("published_at", submitted.scheduledAt ?? "");
+      else if (pending.clearSchedule) formData.append("published_at", "");
+    }
     formData.append("cover_image_url", submitted.coverImageUrl);
     formData.append("seo_title", submitted.seoTitle);
     formData.append("seo_description", submitted.seoDescription);
@@ -190,6 +212,7 @@ export function PostEditor({
               ? result.code
               : undefined,
           );
+          if (result.invalidTagIds) setRejectedTags(result.invalidTagIds);
           setReviewPost(null);
           setReviewAcknowledged(false);
           toast.error(result.error || "保存失败");
@@ -199,6 +222,24 @@ export function PostEditor({
         const savedPostId = result.postId;
         if (!savedPostId || !result.contentVersion)
           throw new Error("保存回执不完整，请重试确认；当前输入已保留。");
+        if (result.replayed) {
+          // A receipt proves the original write, not that the article still
+          // exists or still has that content. Never clear the last local copy.
+          const latest = await readPostForConflict(savedPostId);
+          if (!latest.success) {
+            if (latest.code === "POST_NOT_FOUND")
+              draft.submissionFailed(latest.code);
+            toast.error(latest.error);
+            return;
+          }
+          if (latest.post.content_version !== result.contentVersion) {
+            draft.submissionFailed("POST_CONFLICT");
+            setReviewAcknowledged(false);
+            setReviewPost(latest.post);
+            toast.error("上次提交成功后文章又有变动，已保留本机副本。");
+            return;
+          }
+        }
         if (draft.markSaved(submitted, savedPostId, result.contentVersion)) {
           if (!pending.postId) {
             // A reload now opens the created article. If Next remounts this
@@ -225,12 +266,24 @@ export function PostEditor({
   };
 
   const handleDelete = () => {
-    if (!draft.postId) return;
-
+    const { postId, version } = draft;
+    if (!postId || !version || draft.pendingSubmission || draft.conflictCode) {
+      toast.error("请先确认上次保存结果并核对文章版本。");
+      return;
+    }
     startTransition(async () => {
       try {
-        const result = await deletePost(draft.postId!);
+        const result = await deletePost(postId, version);
         if (!result.success) {
+          if (
+            result.code === "POST_NOT_FOUND" ||
+            result.code === "POST_CONFLICT"
+          ) {
+            draft.submissionFailed(result.code);
+            setShowDelete(false);
+            setReviewPost(null);
+            setReviewAcknowledged(false);
+          }
           toast.error(result.error || "删除失败");
           return;
         }
@@ -349,9 +402,19 @@ export function PostEditor({
         </p>
       )}
       {!draft.recovery && !isPending && draft.pendingSubmission && (
-        <p role="status" className="mb-4 text-sm text-muted-foreground">
-          上次保存尚未确认。再次保存将重试相同内容，当前续写会继续保留。
-        </p>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <p role="status" className="text-sm text-muted-foreground">
+            上次保存尚未确认。再次保存将重试相同内容，当前续写会继续保留。
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={saveLocalCopy}
+          >
+            保存当前内容副本
+          </Button>
+        </div>
       )}
       {!draft.recovery && draft.conflictCode && (
         <section
@@ -364,6 +427,20 @@ export function PostEditor({
               : "服务器内容或提交状态已变化，当前输入已保留。请先核对最新服务器版本。"}
           </p>
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                draft.startAsNewDraft();
+                setShowDelete(false);
+                setReviewPost(null);
+                setReviewAcknowledged(false);
+                window.history.replaceState(null, "", "/admin/posts/new");
+              }}
+            >
+              转为独立新草稿
+            </Button>
             {draft.postId && (
               <Button
                 type="button"
@@ -384,7 +461,7 @@ export function PostEditor({
               保存当前内容副本
             </Button>
           </div>
-          {reviewPost && (
+          {reviewPost && draft.postId && (
             <div className="space-y-3 border-t border-border pt-3">
               <p className="text-sm font-medium">
                 服务器当前标题：{reviewPost.title}
@@ -418,6 +495,14 @@ export function PostEditor({
                       }[reviewPost.status]
                     }
                   </dd>
+                  {reviewPost.status === "scheduled" && (
+                    <>
+                      <dt>计划时间</dt>
+                      <dd>
+                        {scheduleInstant(reviewPost.published_at) || "未设置"}
+                      </dd>
+                    </>
+                  )}
                   <dt>封面</dt>
                   <dd>{reviewPost.cover_image_url || "未设置"}</dd>
                   <dt>SEO 标题</dt>
@@ -576,14 +661,12 @@ export function PostEditor({
             <PublishPanel
               status={status}
               isPending={isPending}
-              post={
-                draft.postId
-                  ? {
-                      status: draft.savedValues.status,
-                      published_at: post?.published_at ?? null,
-                    }
-                  : undefined
-              }
+              savedStatus={draft.postId ? draft.savedValues.status : undefined}
+              scheduledAt={scheduledAt}
+              cronConfigured={cronConfigured}
+              ready={draft.ready}
+              retrying={Boolean(draft.pendingSubmission)}
+              onScheduleChange={setScheduledAt}
               showDelete={showDelete}
               onStatusChange={setStatus}
               onCancel={() => {
@@ -594,11 +677,37 @@ export function PostEditor({
             />
 
             <CoverPanel
+              siteUrl={siteUrl}
               coverImageUrl={coverImageUrl}
               uploadConfig={uploadConfig}
               onCoverImageUrlChange={setCoverImageUrl}
             />
 
+            {unavailableTags.length > 0 && (
+              <section
+                className="admin-panel space-y-2 p-4 text-sm"
+                role="alert"
+              >
+                <p>
+                  有 {unavailableTags.length}{" "}
+                  个所选标签已不可用，请移除后重新保存。
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setSelectedTags(
+                      selectedTags.filter(
+                        (id) => !unavailableTags.includes(id),
+                      ),
+                    )
+                  }
+                >
+                  移除失效标签
+                </Button>
+              </section>
+            )}
             <TagsPanel
               allTags={allTags}
               selectedTags={selectedTags}

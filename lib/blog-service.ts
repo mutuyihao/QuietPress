@@ -10,7 +10,7 @@ import type {
   MigrationImportOptions,
   QuietPressExportV1,
 } from "@/lib/migration/types";
-import type { SiteSettingsUpdateInput } from "@/lib/db/types";
+import { mcpMutation, type McpMutation } from "@/lib/mcp/mutation-schema";
 import { getActiveStorage } from "@/lib/storage/active";
 import {
   revalidateAllContent,
@@ -28,7 +28,11 @@ import type {
   Tag,
 } from "@/lib/types";
 import { z } from "zod";
-import { normalizePostWriteUuid, type PostWriteResult } from "@/lib/post-write";
+import {
+  normalizePostWriteUuid,
+  PostWriteError,
+  type PostWriteResult,
+} from "@/lib/post-write";
 import { createHash } from "node:crypto";
 
 export { uploadBlogMediaFromUrl } from "@/lib/blog/media-service";
@@ -65,22 +69,6 @@ export interface UpdatePostInput {
   canonical_url?: string | null;
   noindex?: boolean;
   tag_slugs?: string[];
-}
-
-export interface UpdateSiteSettingsInput {
-  site_name?: string;
-  site_description?: string;
-  base_url?: string | null;
-  author_name?: string;
-  default_og_image_url?: string | null;
-  comments_enabled?: boolean;
-  image_upload_max_size_mb?: number;
-  image_compression_enabled?: boolean;
-  image_compression_quality?: number;
-  image_max_width?: number;
-  image_max_height?: number;
-  about_content?: string;
-  social_links?: Record<string, string>;
 }
 
 function serializePost(post: PostWithTags) {
@@ -367,31 +355,84 @@ export async function updateBlogPost(
   return serializePostReceipt(saved, input.request_id);
 }
 
-export async function setBlogPostStatus(
+// Receipts contain only the result identity. Do not make a permanent second
+// copy of post bodies or site settings just to acknowledge a lost response.
+const mutationReceipt = z.union([
+  z.object({
+    code: z.enum(["REQUEST_ID_REUSED", "POST_CONFLICT", "POST_NOT_FOUND"]),
+  }),
+  z.object({
+    slug: z.string().nullable(),
+    content_version: z.string().uuid().nullable(),
+    replayed: z.boolean(),
+  }),
+]);
+
+export async function runConfirmedMutation(
   context: BlogServiceContext,
-  id: string,
-  status: PostStatus,
+  clientId: string,
+  key: string,
+  input: McpMutation,
 ) {
-  const repos = createRepositories(context.supabase);
-  const existing = await repos.posts.getById(id);
-  if (!existing) throw new Error("Post not found");
-
-  await repos.posts.updateStatus([id], status);
-
-  revalidatePostVisibility([existing.slug]);
-  return getBlogPost(context, { id });
-}
-
-export async function deleteBlogPost(context: BlogServiceContext, id: string) {
-  const repos = createRepositories(context.supabase);
-  const { slug } = await repos.posts.delete(id);
-  if (slug) revalidatePostVisibility([slug]);
-  return { id, deleted: true };
+  const command = mcpMutation.parse(input);
+  // The schema emits named properties in a stable order. social_links is the
+  // sole free-form dictionary, whose order must not change request identity.
+  if (command.action === "update_site_settings" && command.patch.social_links) {
+    const links = command.patch.social_links;
+    command.patch.social_links = Object.fromEntries(
+      Object.keys(links)
+        .sort()
+        .map((k) => [k, links[k]]),
+    );
+  }
+  const hash = (value: unknown) =>
+    createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const { data, error } = await context.supabase.rpc(
+    "quietpress_mcp_mutation",
+    {
+      editor_id: context.userId,
+      operation_id: hash(["mcp-mutation-v1", clientId, command.action, key]),
+      request_hash: hash(command),
+      command,
+    },
+  );
+  const result = mutationReceipt.safeParse(data);
+  if (error || !result.success)
+    throw new Error("Unable to confirm MCP operation");
+  const receipt = result.data;
+  if ("code" in receipt) throw new PostWriteError(receipt.code);
+  const { replayed, slug, content_version } = receipt;
+  // Repeat invalidation even on replay: the original commit may have succeeded
+  // without the first process ever receiving its acknowledgement.
+  if (command.action === "update_site_settings") {
+    revalidateSettingsContent();
+    return { id: "main", ...command.patch, replayed };
+  }
+  const { id, action } = command;
+  if (action === "delete_comment") {
+    revalidateCommentContent(slug);
+    return { id, deleted: true, replayed };
+  }
+  if (action === "delete_tag") {
+    revalidateTagContent(slug);
+    return { id, deleted: true, slug, replayed };
+  }
+  if (!slug) throw new Error("Missing post operation slug");
+  revalidatePostVisibility([slug]);
+  if (action === "delete_post") return { id, deleted: true, replayed };
+  if (!content_version) throw new Error("Missing post operation version");
+  return {
+    id,
+    slug,
+    status: action === "publish_post" ? "published" : "archived",
+    content_version,
+    replayed,
+  };
 }
 
 export async function manageBlogTag(
   context: BlogServiceContext,
-  input: { action: "create" | "update" | "delete"; id?: string; name?: string },
+  input: { action: "create" | "update"; id?: string; name: string },
 ) {
   const repos = createRepositories(context.supabase);
 
@@ -402,22 +443,14 @@ export async function manageBlogTag(
     return tag;
   }
 
-  if (input.action === "update") {
-    if (!input.id || !input.name)
-      throw new Error("Tag id and name are required");
-    const tag = await repos.tags.update(
-      input.id,
-      input.name,
-      slugify(input.name),
-    );
-    revalidateTagContent(tag.slug);
-    return tag;
-  }
-
   if (!input.id) throw new Error("Tag id is required");
-  const result = await repos.tags.delete(input.id);
-  revalidateTagContent(result.slug);
-  return { id: input.id, deleted: true, slug: result.slug };
+  const tag = await repos.tags.update(
+    input.id,
+    input.name,
+    slugify(input.name),
+  );
+  revalidateTagContent(tag.slug);
+  return tag;
 }
 
 export async function listBlogTags(context: BlogServiceContext) {
@@ -426,24 +459,8 @@ export async function listBlogTags(context: BlogServiceContext) {
 
 export async function moderateBlogComment(
   context: BlogServiceContext,
-  input: { id: string; action: "approve" | "spam" | "delete" },
+  input: { id: string; action: "approve" | "spam" },
 ) {
-  if (input.action === "delete") {
-    const { data: existing } = await context.supabase
-      .from("comments")
-      .select("posts(slug)")
-      .eq("id", input.id)
-      .maybeSingle();
-    const { error } = await context.supabase
-      .from("comments")
-      .delete()
-      .eq("id", input.id);
-    if (error) throw new Error(error.message);
-    const postSlug = getCommentPostSlug(existing);
-    revalidateCommentContent(postSlug);
-    return { id: input.id, deleted: true };
-  }
-
   const status = input.action === "approve" ? "approved" : "spam";
   const { data, error } = await context.supabase
     .from("comments")
@@ -485,22 +502,6 @@ export async function getBlogSettings(
   context: BlogServiceContext,
 ): Promise<SiteSettings | null> {
   return createRepositories(context.supabase).settings.get();
-}
-
-export async function updateBlogSettings(
-  context: BlogServiceContext,
-  input: UpdateSiteSettingsInput,
-) {
-  const payload = Object.fromEntries(
-    Object.entries(input).filter(([, value]) => value !== undefined),
-  ) as SiteSettingsUpdateInput;
-  if (Object.keys(payload).length === 0)
-    throw new Error("No settings provided");
-
-  payload.updated_at = new Date().toISOString();
-  await createRepositories(context.supabase).settings.upsert(payload);
-  revalidateSettingsContent();
-  return getBlogSettings(context);
 }
 
 export async function listBlogMedia(context: BlogServiceContext) {
@@ -550,39 +551,47 @@ export async function importBlogMigrationPackage(
   return result;
 }
 
+const metric = z.number().int().nonnegative().safe();
+const analyticsTotals = z.object({
+  posts: metric,
+  published: metric,
+  draft: metric,
+  archived: metric,
+  scheduled: metric,
+  total_views: metric,
+  comments: metric,
+  pending: metric,
+  approved: metric,
+  spam: metric,
+});
+
 export async function getBlogAnalyticsSummary(context: BlogServiceContext) {
-  const [posts, comments, settings] = await Promise.all([
-    context.supabase.from("posts").select("status, views_count"),
-    context.supabase.from("comments").select("status"),
+  const [{ data, error }, settings] = await Promise.all([
+    context.supabase.rpc("quietpress_mcp_analytics"),
     getBlogSettings(context),
   ]);
-
-  const postRows = posts.data || [];
-  const commentRows = comments.data || [];
+  const totals = analyticsTotals.safeParse(data);
+  if (error || !settings || !totals.success)
+    throw new Error("Analytics unavailable");
+  const {
+    posts,
+    published,
+    draft,
+    archived,
+    scheduled,
+    total_views,
+    comments,
+    pending,
+    approved,
+    spam,
+  } = totals.data;
   return {
-    posts: {
-      total: postRows.length,
-      published: postRows.filter((post) => post.status === "published").length,
-      draft: postRows.filter((post) => post.status === "draft").length,
-      archived: postRows.filter((post) => post.status === "archived").length,
-      scheduled: postRows.filter((post) => post.status === "scheduled").length,
-      total_views: postRows.reduce(
-        (sum, post) => sum + (post.views_count || 0),
-        0,
-      ),
-    },
-    comments: {
-      total: commentRows.length,
-      pending: commentRows.filter((comment) => comment.status === "pending")
-        .length,
-      approved: commentRows.filter((comment) => comment.status === "approved")
-        .length,
-      spam: commentRows.filter((comment) => comment.status === "spam").length,
-    },
+    posts: { total: posts, published, draft, archived, scheduled, total_views },
+    comments: { total: comments, pending, approved, spam },
     settings: {
-      site_name: settings?.site_name,
-      base_url: settings?.base_url,
-      comments_enabled: settings?.comments_enabled,
+      site_name: settings.site_name,
+      base_url: settings.base_url,
+      comments_enabled: settings.comments_enabled,
     },
   };
 }

@@ -104,7 +104,7 @@ describe("D1 application operations", () => {
         start_date: "2026-01-01",
         end_date: "2026-01-01",
       }),
-    ).toEqual([{ view_date: "2026-01-01", view_count: 1 }]);
+    ).toEqual([{ view_date: "2026-01-01", count: 1 }]);
     expect(
       await run("get_top_posts_daily", {
         start_date: "2026-01-01",

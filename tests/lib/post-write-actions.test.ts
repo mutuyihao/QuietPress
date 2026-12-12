@@ -48,6 +48,17 @@ function form(requestId = randomUUID()) {
 }
 
 describe("author save protocol", () => {
+  it("rejects an unsupported cover origin before creating a post", async () => {
+    const input = form();
+    input.set("cover_image_url", "https://example.com/image.jpg");
+    expect(await createPost(input)).toMatchObject({
+      success: false,
+      code: "VALIDATION_ERROR",
+    });
+    expect(await fixture.db.query("SELECT id FROM posts")).toEqual([]);
+    input.set("cover_image_url", "https://example.supabase.co/cover.jpg");
+    expect(await createPost(input)).toMatchObject({ success: true });
+  });
   it("replays an acknowledged-lost creation without duplicating content or revisions", async () => {
     const request = form();
     const rpc = client.rpc.bind(client);
@@ -147,5 +158,132 @@ describe("author save protocol", () => {
     expect(await fixture.db.query("SELECT count(*) AS n FROM posts")).toEqual([
       { n: 0 },
     ]);
+  });
+});
+
+it("returns lost tags on confirmed rejection while replay still takes precedence after a tag deletion", async () => {
+  const tag = randomUUID();
+  const request = form();
+  request.append("tags", tag);
+  expect(await createPost(request)).toMatchObject({
+    success: false,
+    code: "TAG_SELECTION_INVALID",
+    invalidTagIds: [tag],
+  });
+  expect(
+    await fixture.db.query("SELECT count(*) AS n FROM post_write_operations"),
+  ).toEqual([{ n: 0 }]);
+  expect(await fixture.db.query("SELECT count(*) AS n FROM posts")).toEqual([
+    { n: 0 },
+  ]);
+  await fixture.db.query(
+    "INSERT INTO tags(id,name,slug) VALUES(?,'Old','old')",
+    [tag],
+  );
+  const original = form();
+  original.append("tags", tag);
+  const created = await createPost(original);
+  expect(created.success).toBe(true);
+  await fixture.db.query("DELETE FROM tags WHERE id=?", [tag]);
+  expect(await createPost(original)).toEqual({ ...created, replayed: true });
+});
+
+describe("writer schedules", () => {
+  function schedule(value: string) {
+    const input = form();
+    input.set("status", "scheduled");
+    input.set("published_at", value);
+    return input;
+  }
+  it("stores an absolute UTC instant, guards a reschedule and clears on cancellation", async () => {
+    const original = schedule("2099-04-16T20:15:00+08:00");
+    const created = await createPost(original);
+    if (!created.success) throw new Error(created.error);
+    const snapshot = () =>
+      fixture.db.query("SELECT status,published_at FROM posts");
+    expect(await snapshot()).toEqual([
+      { status: "scheduled", published_at: "2099-04-16T12:15:00.000Z" },
+    ]);
+    const reschedule = schedule("2099-05-03T01:00:00.000Z");
+    reschedule.set("expected_version", created.contentVersion);
+    const changed = await updatePost(created.postId, reschedule);
+    if (!changed.success) throw new Error(changed.error);
+    expect(changed.contentVersion).not.toBe(created.contentVersion);
+    const cancel = form();
+    cancel.set("published_at", "");
+    cancel.set("expected_version", created.contentVersion);
+    expect(await updatePost(created.postId, cancel)).toMatchObject({
+      success: false,
+      code: "POST_CONFLICT",
+    });
+    expect(await snapshot()).toEqual([
+      { status: "scheduled", published_at: "2099-05-03T01:00:00.000Z" },
+    ]);
+    cancel.set("request_id", randomUUID());
+    cancel.set("expected_version", changed.contentVersion);
+    const canceled = await updatePost(created.postId, cancel);
+    expect(canceled).toMatchObject({ success: true, replayed: false });
+    expect(await updatePost(created.postId, cancel)).toMatchObject({
+      success: true,
+      replayed: true,
+    });
+    expect(await snapshot()).toEqual([{ status: "draft", published_at: null }]);
+  });
+  it("replays expired create and reschedule receipts after cron without rescheduling", async () => {
+    const original = schedule("2099-02-01T00:00:00.000Z");
+    const created = await createPost(original);
+    if (!created.success) throw new Error(created.error);
+    const change = schedule("2099-02-02T00:00:00.000Z");
+    change.set("expected_version", created.contentVersion);
+    const saved = await updatePost(created.postId, change);
+    if (!saved.success) throw new Error(saved.error);
+    await fixture.db.query("UPDATE posts SET status='published' WHERE id=?", [
+      created.postId,
+    ]);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2099-03-01T00:00:00Z"));
+    try {
+      expect(await createPost(original)).toEqual({
+        ...created,
+        replayed: true,
+      });
+      expect(await updatePost(created.postId, change)).toEqual({
+        ...saved,
+        replayed: true,
+      });
+      change.set("published_at", "2099-02-03T00:00:00.000Z");
+      expect(await updatePost(created.postId, change)).toMatchObject({
+        success: false,
+        code: "REQUEST_ID_REUSED",
+      });
+      expect(
+        await fixture.db.query("SELECT status,published_at FROM posts"),
+      ).toEqual([
+        { status: "published", published_at: "2099-02-02T00:00:00.000Z" },
+      ]);
+      expect(
+        await fixture.db.query("SELECT count(*) AS n FROM post_revisions"),
+      ).toEqual([{ n: 2 }]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it("rejects missing, ambiguous, invalid and past dates without writes", async () => {
+    for (const time of [
+      "",
+      "2099-05-01T10:00",
+      "2099-02-30T15:00:00Z",
+      "2020-01-01T12:00:00Z",
+    ]) {
+      expect(await createPost(schedule(time))).toMatchObject({
+        success: false,
+        code: "INVALID_SCHEDULE",
+      });
+    }
+    expect(await fixture.db.query("SELECT id FROM posts")).toEqual([]);
+    expect(
+      await fixture.db.query("SELECT request_id FROM post_write_operations"),
+    ).toEqual([]);
   });
 });

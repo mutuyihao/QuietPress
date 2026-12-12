@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createD1DataClient } from "@/lib/db/d1/client";
-import { createBackup, restoreBackup } from "@/lib/backup/archive";
+import {
+  createBackup,
+  validateBackup,
+  restoreBackup,
+  BackupStorageError,
+  BackupValidationError,
+} from "@/lib/backup/archive";
+import { LocalStorage } from "@/lib/storage/local";
+import { parseMarkdownImageSources } from "@/lib/migration/utils";
+import { markdownToHtml } from "@/lib/blog-utils";
+import { GET as getMedia } from "@/app/media/[...path]/route";
 import { openTestD1 } from "../helpers/d1";
 import type { StorageProvider } from "@/lib/storage/types";
 
@@ -78,6 +89,210 @@ describe("self-contained backups", () => {
   });
   const sourceClient = () => createD1DataClient(source.db, "admin", owner);
   const targetClient = () => createD1DataClient(target.db, "admin", owner);
+
+  it("round trips one local file through aliases, HTML, escaped Markdown and historical revisions offline", async () => {
+    const root = process.env.QUIETPRESS_DATA_DIR!;
+    const sourceSite = "http://127.0.0.1",
+      targetSite = "https://target.example";
+    const store = (siteUrl: string, folder: string) => {
+      vi.stubEnv(
+        "QUIETPRESS_INSTALLATION",
+        JSON.stringify({ provider: "sqlite", ipHashSecret: "test", siteUrl }),
+      );
+      vi.stubEnv("QUIETPRESS_DATA_DIR", join(root, folder));
+      return new LocalStorage();
+    };
+    const original = store(sourceSite, "source");
+    await original.upload(png, "image.png", "image/png", "posts");
+    const path = "/media/posts/image.png";
+    const untouched = "[link](" + path + ".bak)\n\n~~~\n" + path + "\n~~~";
+    const markdown = [
+      "![inline](/media/posts/image\\.png)",
+      "![reference][ref]",
+      "",
+      "[ref]: /media/posts/image\\.png#pic",
+      "",
+      "<img alt='cover' src='" + path + "?v=3&amp;w=4'>",
+      "",
+      untouched,
+    ].join("\n");
+    await source.db.query(
+      "UPDATE site_settings SET base_url=?,about_content=?",
+      [sourceSite, "![about](" + path + "?v=3)"],
+    );
+    await source.db.query(
+      "UPDATE posts SET content_markdown=?,cover_image_url=?",
+      [markdown, url],
+    );
+    await source.db.query(
+      "INSERT INTO post_revisions(post_id,title,content_markdown) SELECT id,title,? FROM posts",
+      ["![before](" + path + ")"],
+    );
+    const archive = await createBackup(sourceClient(), async () => original);
+    expect(archive.files).toHaveLength(1);
+    await original.delete("posts/image.png");
+    const destination = store(targetSite, "target");
+    await restoreBackup(
+      targetClient(),
+      owner,
+      JSON.parse(JSON.stringify(archive)),
+      async () => destination,
+    );
+    const files = await destination.listFiles();
+    expect(files).toHaveLength(1);
+    const [file] = files;
+    expect(await destination.readFile(file.path, 1024)).toEqual(png);
+    const [post] = await target.db.query(
+      "SELECT content_markdown,cover_image_url FROM posts",
+    );
+    expect(post.cover_image_url).toBe(file.url);
+    expect(post.content_markdown).toContain(untouched);
+    const rendered = await markdownToHtml(String(post.content_markdown));
+    const renderedSources = parseMarkdownImageSources(rendered);
+    expect(renderedSources).toEqual([
+      file.url,
+      file.url + "#pic",
+      file.url + "?v=3&w=4",
+    ]);
+    for (const src of renderedSources) {
+      const path = new URL(src).pathname.split("/").slice(2);
+      const response = await getMedia(new Request(src), {
+        params: Promise.resolve({ path }),
+      });
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+    }
+    expect(
+      await target.db.query("SELECT about_content FROM site_settings"),
+    ).toEqual([{ about_content: "![about](" + file.url + "?v=3)" }]);
+    expect(
+      await target.db.query("SELECT content_markdown FROM post_revisions"),
+    ).toEqual([{ content_markdown: "![before](" + file.url + ")" }]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized event log by default and omits its query only with explicit consent", async () => {
+    await source.db.query("UPDATE posts SET views_count=98876");
+    await source.db.query(
+      "WITH RECURSIVE seq(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM seq WHERE i < 50001) INSERT INTO view_events(post_id) SELECT id FROM posts,seq",
+    );
+    await expect(createBackup(sourceClient(), resolve)).rejects.toThrow(
+      /view_events.*50,000/,
+    );
+    expect(storage.readFile).not.toHaveBeenCalled();
+    const batches = vi.spyOn(source.db, "batch");
+    const archive = await createBackup(sourceClient(), resolve, {
+      omitViewEvents: true,
+    });
+    const queries = batches.mock.calls.flatMap(([statements]) =>
+      statements.map((item) => item.sql),
+    );
+    expect(queries.some((sql) => sql.includes("FROM posts"))).toBe(true);
+    expect(queries.some((sql) => sql.includes("view_events"))).toBe(false);
+    expect(archive.data.view_events_omitted).toBe(true);
+    expect(archive.data.view_events).toEqual([]);
+    expect(archive.data.posts[0].views_count).toBe(98876);
+    expect(
+      await source.db.query("SELECT count(*) AS total FROM view_events"),
+    ).toEqual([{ total: 50001 }]);
+    await restoreBackup(targetClient(), owner, archive, resolve);
+    expect(await target.db.query("SELECT views_count FROM posts")).toEqual([
+      { views_count: 98876 },
+    ]);
+    expect(
+      await target.db.query("SELECT count(*) AS total FROM view_events"),
+    ).toEqual([{ total: 0 }]);
+  });
+
+  it("preserves unmarked v2 data and binds the omission marker to the content checksum", async () => {
+    const full = await createBackup(sourceClient(), resolve);
+    const compact = await createBackup(sourceClient(), resolve, {
+      omitViewEvents: true,
+    });
+    expect(full.data).not.toHaveProperty("view_events_omitted");
+    expect(compact.data).toEqual({ ...full.data, view_events_omitted: true });
+    expect(compact.data_sha256).not.toBe(full.data_sha256);
+    expect(validateBackup(full)).toEqual(full);
+    expect(validateBackup(compact)).toEqual(compact);
+    expect(() => validateBackup({ ...compact, data: full.data })).toThrow(
+      "校验",
+    );
+    expect(() => validateBackup({ ...full, data: compact.data })).toThrow(
+      "校验",
+    );
+    compact.data.view_events.push({
+      post_id: full.data.posts[0].id,
+      viewed_at: new Date().toISOString(),
+    });
+    expect(() => validateBackup(compact)).toThrow("格式");
+  });
+
+  it("allows an unconfigured D1 text site but refuses missing media and partial storage settings", async () => {
+    vi.stubEnv(
+      "QUIETPRESS_INSTALLATION",
+      JSON.stringify({
+        provider: "d1",
+        ipHashSecret: "test",
+        accountId: "a".repeat(32),
+        databaseId: randomUUID(),
+        apiToken: "fixture",
+      }),
+    );
+    const unavailable = vi.fn(async () => {
+      throw new Error("no provider");
+    });
+    for (const { db } of [source, target])
+      await db.query("UPDATE site_settings SET storage_provider='r2'");
+    await expect(
+      createBackup(sourceClient(), unavailable),
+    ).rejects.toBeInstanceOf(BackupStorageError);
+    await source.db.query("UPDATE posts SET content_markdown='plain text'");
+    const archive = await createBackup(sourceClient(), unavailable);
+    expect(archive.files).toHaveLength(0);
+    expect(
+      await restoreBackup(targetClient(), owner, archive, unavailable),
+    ).toMatchObject({ files: 0, counts: { posts: 1 } });
+    vi.stubEnv("S3_BUCKET", "incomplete");
+    await expect(
+      createBackup(sourceClient(), unavailable),
+    ).rejects.toBeInstanceOf(BackupStorageError);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it("aborts a text-only export on a media inventory failure or a failed selection query", async () => {
+    await source.db.query("UPDATE posts SET content_markdown='plain text'");
+    vi.spyOn(storage, "listFiles").mockRejectedValueOnce(
+      new Error("list failed"),
+    );
+    await expect(createBackup(sourceClient(), resolve)).rejects.toThrow(
+      "list failed",
+    );
+    const client = sourceClient();
+    vi.spyOn(client, "from").mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: null,
+            error: { message: "db failed" },
+          }),
+        }),
+      }),
+    } as never);
+    await expect(createBackup(client, resolve)).rejects.toThrow(
+      "无法读取媒体存储设置",
+    );
+  });
+
+  it("rejects aliases that could substitute a different image before the first upload", async () => {
+    const archive = await createBackup(sourceClient(), resolve);
+    archive.files[0].aliases = [
+      "https://elsewhere.example/media/posts/image.png",
+    ];
+    await expect(
+      restoreBackup(targetClient(), owner, archive, resolve),
+    ).rejects.toBeInstanceOf(BackupValidationError);
+    expect(uploaded.size).toBe(0);
+  });
 
   it("restores original image bytes with the source URL offline and remaps content", async () => {
     const backup = await createBackup(sourceClient(), resolve);

@@ -142,6 +142,24 @@ export async function verifyPostWriteContract(
     [id],
   );
   expect(current.content_version).not.toBe(first.contentVersion);
+  const perform = (operation: string, version: unknown) =>
+    executeD1Rpc(
+      db,
+      "admin",
+      owner,
+      "quietpress_mutate_selected_posts",
+      { targets: { [id]: version }, operation },
+      dialect,
+    );
+  expect(await perform("delete", first.contentVersion)).toEqual([
+    { id, outcome: "conflict" },
+  ]);
+  expect(await perform("archived", first.contentVersion)).toEqual([
+    { id, outcome: "conflict" },
+  ]);
+  expect(await perform("published", current.content_version)).toEqual([
+    { id, outcome: "unchanged" },
+  ]);
   const failed = {
     ...update("Invalid tag", String(current.content_version)),
     tag_ids: [randomUUID()],
@@ -177,14 +195,25 @@ export async function verifyPostWriteContract(
     [id],
   );
   expect(afterTags.content_version).not.toBe(current.content_version);
-  await db.query("UPDATE posts SET status='draft' WHERE id=?", [id]);
+  expect(await perform("archived", afterTags.content_version)).toEqual([
+    { id, slug: id, outcome: "changed" },
+  ]);
   expect(
     (await db.query("SELECT content_version FROM posts WHERE id=?", [id]))[0]
       .content_version,
   ).not.toBe(afterTags.content_version);
   // Receipts survive content edits and deletion, preserving the original acknowledged result.
   expect(await run(create)).toEqual({ ...first, replayed: true });
-  await db.query("DELETE FROM posts WHERE id=?", [id]);
+  const [archived] = await db.query(
+    "SELECT content_version FROM posts WHERE id=?",
+    [id],
+  );
+  expect(await perform("delete", archived.content_version)).toEqual([
+    { id, slug: id, outcome: "changed" },
+  ]);
+  expect(await perform("delete", archived.content_version)).toEqual([
+    { id, outcome: "missing" },
+  ]);
   expect(await receipt(id, create.request_hash)).toEqual({
     ...first,
     replayed: true,

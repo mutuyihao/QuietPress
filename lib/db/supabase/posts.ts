@@ -1,3 +1,8 @@
+import {
+  postMutationSchema,
+  type SelectedPost,
+  type PostOperation,
+} from "../selected-posts";
 import type { DataClient } from "@/lib/db/data-client";
 import type {
   ArchivePost,
@@ -362,6 +367,7 @@ export class SupabasePostRepository implements PostRepository {
         .from("posts")
         .select("id,slug,updated_at")
         .eq("status", "published")
+        .eq("noindex", false)
         .lte("published_at", now)
         .order("id", { ascending: true })
         .limit(PUBLIC_ARCHIVE_PAGE_SIZE);
@@ -724,6 +730,20 @@ export class SupabasePostRepository implements PostRepository {
               }),
             )
             .digest("hex");
+    // A lost response can be retried after the deadline, even after cron ran.
+    // Only a fresh schedule has to be in the future. Body-only edits omit status.
+    if (
+      input.status === "scheduled" &&
+      !(Date.parse(input.publishedAt ?? "") > Date.now())
+    ) {
+      const previous = await this.readWriteReceipt(
+        editorId,
+        requestId,
+        requestHash,
+      );
+      if (previous) return previous;
+      throw new PostWriteError("INVALID_SCHEDULE");
+    }
     const { data, error } = await this.supabase.rpc("quietpress_save_post_v2", {
       post_id: id,
       post_fields: fields,
@@ -734,8 +754,48 @@ export class SupabasePostRepository implements PostRepository {
       request_hash: requestHash,
       expected_version: expectedVersion,
     });
+    if (error?.code === "23503" && normalizedTags?.length) {
+      // This was a confirmed rollback. Looking up removed IDs is only for
+      // presentation; a second read failure must not force the stale retry.
+      let invalidTagIds: string[] = [];
+      try {
+        const tags = await this.supabase
+          .from("tags")
+          .select("id")
+          .in("id", normalizedTags);
+        if (!tags.error && tags.data) {
+          const available = new Set(tags.data.map((tag) => tag.id));
+          invalidTagIds = normalizedTags.filter((id) => !available.has(id));
+        }
+      } catch {
+        // The author can still change the selection and submit a new request.
+      }
+      throw new PostWriteError("TAG_SELECTION_INVALID", invalidTagIds);
+    }
     if (error) throw new Error(error.message);
     return parsePostWriteResult(data, id);
+  }
+
+  async mutateSelected(targets: SelectedPost[], operation: PostOperation) {
+    if (!targets.length) return [];
+    const { data, error } = await this.supabase.rpc(
+      "quietpress_mutate_selected_posts",
+      {
+        targets: Object.fromEntries(
+          targets.map(({ id, expectedVersion }) => [id, expectedVersion]),
+        ),
+        operation,
+      },
+    );
+    if (error)
+      throw new Error("无法操作文章，请检查站点是否已完成数据库升级。");
+    const results = postMutationSchema.array().parse(data);
+    const byId = new Map(results.map((row) => [row.id, row]));
+    return targets.map(({ id }) => {
+      const result = byId.get(id);
+      if (!result) throw new Error("文章操作回执不完整，请刷新列表后核对。");
+      return result;
+    });
   }
 
   async delete(id: string): Promise<{ slug: string | null }> {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import robots from "@/app/robots";
 import sitemap from "@/app/sitemap";
 import { GET as getFeed } from "@/app/rss.xml/route";
 import { GET as getTagFeed } from "@/app/(public)/tags/[slug]/rss.xml/route";
@@ -71,6 +72,7 @@ describe("sitemap and RSS projections", () => {
     );
     mocks.sitemap.mockResolvedValue(entries);
     const result = await sitemap();
+    expect((await robots()).sitemap).toBe("https://blog.example/sitemap.xml");
     expect(
       result.filter((entry) => entry.url.includes("/posts/")),
     ).toHaveLength(1005);

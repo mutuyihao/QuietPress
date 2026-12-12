@@ -219,6 +219,13 @@ function collectPackageMediaUrls(
     urls.add(migrationPackage.settings.default_og_image_url);
   }
 
+  if (migrationPackage.settings) {
+    for (const url of parseMarkdownImageUrls(
+      migrationPackage.settings.about_content,
+    ))
+      urls.add(url);
+  }
+
   for (const post of migrationPackage.posts) {
     if (post.cover_image_url) urls.add(post.cover_image_url);
     for (const url of parseMarkdownImageUrls(post.content_markdown)) {
@@ -453,7 +460,6 @@ export async function importQuietPressPackage(
     folder,
     resolveStorage,
   );
-  const remappedPackage = remapPackageMediaUrls(migrationPackage, media.urlMap);
 
   const choices = {
     postConflicts: options.postActions,
@@ -479,6 +485,13 @@ export async function importQuietPressPackage(
     if (receipt.attemptId !== attemptId) await cleanup(receipt);
     return receipt;
   };
+  let remappedPackage: QuietPressExportV1;
+  try {
+    remappedPackage = remapPackageMediaUrls(migrationPackage, media.urlMap);
+  } catch (error) {
+    await cleanup();
+    throw new MigrationImportRejectedError(operationId, error);
+  }
   let failure: unknown;
   let receipt: QuietPressImportResult | undefined;
   try {

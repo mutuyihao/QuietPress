@@ -98,6 +98,7 @@ const baseSecurityHeaders = [
 
 const nextConfig = {
   output: "standalone",
+  env: { QUIETPRESS_IMAGE_ORIGINS: configuredImageOrigins.join(",") },
   poweredByHeader: false,
   outputFileTracingExcludes: {
     "/*": [

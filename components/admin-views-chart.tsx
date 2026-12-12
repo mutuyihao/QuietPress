@@ -42,13 +42,13 @@ export function ViewsChart({ posts }: ViewsChartProps) {
           TOP 5 最受欢迎文章浏览量对比
         </CardDescription>
       </CardHeader>
-      <CardContent className="h-64 pt-4">
+      <CardContent className="min-w-0 pt-4">
         {data.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+          <div className="h-[240px] flex items-center justify-center text-sm text-muted-foreground">
             暂无浏览统计数据
           </div>
         ) : (
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height={240} minWidth={0}>
             <BarChart
               data={data}
               margin={{ top: 10, right: 10, left: -20, bottom: 0 }}

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { getImageProps } from "next/image";
-import { coverImageSource } from "@/lib/storage/media-url";
+import { coverImageSource, isSupportedCover } from "@/lib/storage/media-url";
 import { GET } from "@/app/media/[...path]/route";
 import { getStorageProvider } from "@/lib/storage/factory";
 import { getAllStorageProviderEnvironmentStatuses } from "@/lib/storage/config";
@@ -28,6 +28,32 @@ describe("self-hosted SQLite media", () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it("allows optimized local and configured cover URLs only", () => {
+    vi.stubEnv(
+      "QUIETPRESS_IMAGE_ORIGINS",
+      "https://cdn.example.test,http://assets.test:8080",
+    );
+    const site = "https://site.test";
+    expect(isSupportedCover(site + "/media/x.png", site)).toBe(true);
+    expect(isSupportedCover("https://cdn.example.test/cover.jpg", site)).toBe(
+      true,
+    );
+    expect(isSupportedCover("http://assets.test:8080/cover.jpg", site)).toBe(
+      true,
+    );
+    expect(
+      isSupportedCover("https://project.supabase.co/cover.jpg", site),
+    ).toBe(true);
+    for (const url of [
+      "https://example.com/image.jpg",
+      "https://other.test/media/x.png",
+      "https://project.supabase.co.example.test/x",
+      "https://cdn.example.test:88/x.png",
+      "https://name:password@cdn.example.test/x.png",
+    ])
+      expect(isSupportedCover(url, site)).toBe(false);
   });
 
   it("stores and serves images, reports usage, preserves existing files and removes deleted images", async () => {

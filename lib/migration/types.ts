@@ -118,6 +118,7 @@ export interface MigrationPostConflict {
   slug: string;
   importedTitle: string;
   existingTitle: string;
+  redirect?: boolean;
 }
 
 export interface MigrationTagConflict {

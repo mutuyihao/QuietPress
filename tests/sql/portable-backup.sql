@@ -5,6 +5,7 @@ declare
   article uuid := gen_random_uuid();
   parent uuid := gen_random_uuid();
   archive jsonb;
+  compact jsonb;
   restored jsonb;
 begin
   if owner_id is null then raise exception 'Test fixture requires an installed admin'; end if;
@@ -15,7 +16,18 @@ begin
   insert into public.comments(post_id,parent_id,content) values(article,parent,'Reply');
   insert into public.post_revisions(post_id,title,content_markdown,created_by) values(article,'Old','Old body',owner_id);
   insert into public.post_slug_redirects(post_id,slug) values(article,'backup-old-'||article::text);
+  update public.posts set views_count = 123 where id = article;
+  insert into public.view_events(post_id) values(article);
   archive := public.quietpress_export_backup();
+  compact := public.quietpress_export_backup_without_view_events();
+  if compact->'view_events_omitted' is distinct from 'true'::jsonb
+     or compact->'view_events' is distinct from '[]'::jsonb
+     or archive ? 'view_events_omitted'
+     or not (archive->'view_events' @> jsonb_build_array(jsonb_build_object('post_id',article)))
+     or not (compact->'posts' @> jsonb_build_array(jsonb_build_object('id',article,'views_count',123)))
+     or (compact - 'view_events' - 'view_events_omitted') is distinct from (archive - 'view_events') then
+    raise exception 'View-event omission changed other backup content or its summary';
+  end if;
   begin
     perform public.quietpress_restore_backup(archive,owner_id);
     raise exception 'Nonempty restore unexpectedly succeeded' using errcode='P0002';
@@ -37,6 +49,11 @@ begin
   begin
     perform public.quietpress_export_backup();
     raise exception 'Anonymous backup unexpectedly succeeded';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.quietpress_export_backup_without_view_events();
+    raise exception 'Anonymous compact backup unexpectedly succeeded';
   exception when insufficient_privilege then null;
   end;
 end;

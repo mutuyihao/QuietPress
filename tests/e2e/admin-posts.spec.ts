@@ -50,15 +50,46 @@ test("author search, status totals and ranking cover all pages", async ({
   await expect(
     page.locator(".admin-tabs").getByRole("link", { name: /已发布/ }),
   ).toContainText("50");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(search).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+  for (const width of [320, 360, 375, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(search).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBe(width);
+  }
+  await page.getByRole("button", { name: "打开后台导航" }).click();
+  await expect(page.getByRole("menuitem", { name: "媒体" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-slot="dropdown-menu-content"]')).toHaveCount(
+    0,
+  );
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await page.screenshot({
     path: "test-results/admin-posts-mobile.png",
     fullPage: false,
   });
+});
+
+test("real view events appear on the dashboard within the selected UTC range", async ({
+  page,
+}) => {
+  const saved = page.waitForResponse((r) =>
+    r.url().endsWith("/api/view-event"),
+  );
+  await page.goto("/posts/e2e-comments");
+  expect((await (await saved).json()).data.analyticsLogged).toBe(true);
+  await page.goto("/auth/login?next=/admin");
+  await page.getByLabel("邮箱").fill("e2e@example.test");
+  await page.getByLabel("密码").fill("quietpress-e2e-password-123!");
+  const response = page.waitForResponse((r) =>
+    r.url().includes("/api/admin/analytics?days=7"),
+  );
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  const data = (await (await response).json()).data.dailyViews as {
+    count: number;
+  }[];
+  expect(data).toHaveLength(7);
+  const views = data.reduce((total, value) => total + value.count, 0);
+  expect(views).toBeGreaterThan(0);
+  await expect(page.getByText(`近7天共 ${views} 次浏览`)).toBeVisible();
 });

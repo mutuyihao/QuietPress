@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Marked } from "marked";
+import { rewriteImageDestinations } from "./media-remap";
 import sanitizeHtml from "sanitize-html";
 import { isIP } from "node:net";
 import { isPublicIpAddress } from "@/lib/public-address";
@@ -55,12 +56,12 @@ export function isSafeRemoteMediaUrl(value: string): boolean {
   return true;
 }
 
-export function parseMarkdownImageSources(markdown: string): string[] {
+function imageOccurrences(markdown: string): string[] {
   if (!markdown.includes("![") && !/<img(?:\s|\/?>)/i.test(markdown)) return [];
-  const urls = new Set<string>();
+  const urls: string[] = [];
   const parser = new Marked({ gfm: true });
   const add = (url: string | undefined) => {
-    if (url) urls.add(url);
+    if (url) urls.push(url);
   };
   parser.walkTokens(parser.lexer(markdown), (token) => {
     if (token.type === "image") add(token.href);
@@ -80,7 +81,31 @@ export function parseMarkdownImageSources(markdown: string): string[] {
       });
     }
   });
-  return Array.from(urls);
+  return urls;
+}
+
+export function parseMarkdownImageSources(markdown: string): string[] {
+  return Array.from(new Set(imageOccurrences(markdown)));
+}
+
+export class MediaRewriteError extends Error {}
+
+export function createMediaUrlRemapper(urls: ReadonlyMap<string, string>) {
+  return (markdown: string) => {
+    if (!urls.size) return markdown;
+    const before = imageOccurrences(markdown);
+    if (!before.some((url) => urls.has(url))) return markdown;
+    const result = rewriteImageDestinations(markdown, urls);
+    // Check with the renderer's own parser. Unusual syntax must not produce a
+    // successful restore with missing images, even if other sections are valid.
+    const after = imageOccurrences(result);
+    if (
+      after.length !== before.length ||
+      before.some((url, i) => (urls.get(url) ?? url) !== after[i])
+    )
+      throw new MediaRewriteError("图片引用改写后与原文不一致，已中止写入。");
+    return result;
+  };
 }
 
 /** Keep the migration v1 contract restricted to absolute HTTP(S) URLs. */
@@ -160,47 +185,6 @@ export function addMediaItem(
   mediaByUrl.set(item.url, item);
 }
 
-/** Compile once per package; replacements never reprocess an uploaded URL. */
-export function createMediaUrlRemapper(urlMap: ReadonlyMap<string, string>) {
-  const replacements = new Map(
-    [...urlMap].filter(([from, to]) => from && to && from !== to),
-  );
-  if (!replacements.size) return (value: string) => value;
-  const escape = (value: string) =>
-    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const urls = [...replacements.keys()]
-    .sort((a, b) => b.length - a.length)
-    .map(escape);
-  // Match an entire img start tag before URLs inside it, so entity-encoded src
-  // attributes are decoded by the HTML parser rather than string substitution.
-  const pattern = new RegExp(
-    String.raw`<img\b(?:[^>"']|"[^"]*"|'[^']*')*>|${urls.join("|")}`,
-    "gi",
-  );
-  return (value: string) =>
-    value.replace(pattern, (match) => {
-      const direct = replacements.get(match);
-      if (direct !== undefined) return direct;
-      if (!/^<img\b/i.test(match)) return match;
-      let replaced = false;
-      const html = sanitizeHtml(match, {
-        allowedTags: ["img"],
-        allowedAttributes: false,
-        transformTags: {
-          img: (tagName, attribs) => {
-            const src = replacements.get(attribs.src);
-            if (src !== undefined) replaced = true;
-            return {
-              tagName,
-              attribs: src === undefined ? attribs : { ...attribs, src },
-            };
-          },
-        },
-      });
-      return replaced ? html : match;
-    });
-}
-
 export function remapPackageMediaUrls(
   source: QuietPressExportV1,
   urlMap: Record<string, string>,
@@ -210,15 +194,17 @@ export function remapPackageMediaUrls(
   );
   if (replacements.length === 0) return source;
 
-  const remap = createMediaUrlRemapper(new Map(replacements));
+  const urls = new Map(replacements);
+  const remap = createMediaUrlRemapper(urls);
   const replaceValue = (value: string | null): string | null =>
-    value ? remap(value) : value;
+    value ? (urls.get(value) ?? value) : value;
 
   return {
     ...source,
     settings: source.settings
       ? {
           ...source.settings,
+          about_content: remap(source.settings.about_content),
           default_og_image_url: replaceValue(
             source.settings.default_og_image_url,
           ),
@@ -226,8 +212,7 @@ export function remapPackageMediaUrls(
       : null,
     posts: source.posts.map((post) => ({
       ...post,
-      content_markdown:
-        replaceValue(post.content_markdown) ?? post.content_markdown,
+      content_markdown: remap(post.content_markdown),
       cover_image_url: replaceValue(post.cover_image_url),
     })),
     media: source.media.map((item) => ({

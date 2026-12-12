@@ -10,11 +10,12 @@ import {
 import { validateSameOriginRequest } from "@/lib/csrf";
 import {
   BackupRestoreUncertainError,
+  BackupStorageError,
   BackupValidationError,
   createBackup,
   restoreBackup,
 } from "@/lib/backup/archive";
-import { MAX_BACKUP_BYTES } from "@/lib/backup/schema";
+import { backupFileName, MAX_BACKUP_BYTES } from "@/lib/backup/schema";
 import { revalidateAllContent } from "@/lib/blog/revalidation";
 
 export const runtime = "nodejs";
@@ -32,29 +33,43 @@ async function authorize() {
   return error ? { error } : { session };
 }
 
-export const GET = withApiRoute("admin.backup.GET", async () => {
-  const auth = await authorize();
-  if (auth.error) return auth.error;
-  try {
-    const backup = await createBackup(auth.session!.supabase);
-    return new NextResponse(JSON.stringify(backup), {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition":
-          'attachment; filename="quietpress-backup-v2.json"',
-        "Cache-Control": "private, no-store",
-      },
-    });
-  } catch (error) {
-    if (error instanceof BackupValidationError)
-      return apiError("BACKUP_TOO_LARGE", error.message, 413);
-    return apiInternalError(
-      "BACKUP_EXPORT_FAILED",
-      error,
-      "无法生成完整备份。请检查数据库迁移、媒体文件和存储连接后重试。",
-    );
-  }
-});
+export const GET = withApiRoute(
+  "admin.backup.GET",
+  async (request: Request) => {
+    const auth = await authorize();
+    if (auth.error) return auth.error;
+    const omit = new URL(request.url).searchParams.get("omitViewEvents");
+    if (omit !== null && omit !== "1" && omit !== "0")
+      return apiError(
+        "INVALID_BACKUP_MODE",
+        "请选择有效的阅读记录备份方式。",
+        400,
+      );
+    const omitViewEvents = omit === "1";
+    try {
+      const backup = await createBackup(auth.session!.supabase, undefined, {
+        omitViewEvents,
+      });
+      return new NextResponse(JSON.stringify(backup), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${backupFileName(omitViewEvents)}"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    } catch (error) {
+      if (error instanceof BackupStorageError)
+        return apiError("BACKUP_STORAGE_REQUIRED", error.message, 409);
+      if (error instanceof BackupValidationError)
+        return apiError("BACKUP_TOO_LARGE", error.message, 413);
+      return apiInternalError(
+        "BACKUP_EXPORT_FAILED",
+        error,
+        "无法生成完整备份。请检查数据库迁移、媒体文件和存储连接后重试。",
+      );
+    }
+  },
+);
 
 export const POST = withApiRoute(
   "admin.backup.POST",
@@ -102,6 +117,8 @@ export const POST = withApiRoute(
         headers: { "Cache-Control": "private, no-store" },
       });
     } catch (error) {
+      if (error instanceof BackupStorageError)
+        return apiError("BACKUP_STORAGE_REQUIRED", error.message, 409);
       if (error instanceof BackupValidationError)
         return apiError("INVALID_BACKUP", error.message, 400);
       if (error instanceof BackupRestoreUncertainError)

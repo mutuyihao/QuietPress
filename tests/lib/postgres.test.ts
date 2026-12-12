@@ -1,3 +1,4 @@
+import { verifyMcpMutationContract } from "../helpers/mcp-mutation-contract";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -185,7 +186,7 @@ describe.skipIf(!url)("native PostgreSQL contract", () => {
       expect.arrayContaining([
         expect.objectContaining({
           view_date: today,
-          view_count: expect.any(Number),
+          count: expect.any(Number),
         }),
       ]),
     );
@@ -243,6 +244,9 @@ describe.skipIf(!url)("native PostgreSQL contract", () => {
 
   it("enforces the shared optimistic write and durable retry contract", async () => {
     await verifyPostWriteContract(db, owner, "postgres");
+  });
+  it("commits confirmed MCP operations once under concurrent retries", async () => {
+    await verifyMcpMutationContract(db, owner, "postgres");
   });
   it("persists import counts and media with the transaction under concurrent retries", async () => {
     await verifyImportReceiptContract(db, owner, "postgres");

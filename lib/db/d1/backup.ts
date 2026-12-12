@@ -2,28 +2,43 @@ import {
   backupDataSchema,
   BACKUP_TABLES,
   MAX_BACKUP_ROWS,
+  oversizedBackupTable,
 } from "@/lib/backup/schema";
 import type { D1Executor, D1Statement } from "./transport";
 import type { SqlDialect } from "./dialect";
 
-export async function exportSqlBackup(db: D1Executor, dialect: SqlDialect) {
+export async function exportSqlBackup(
+  db: D1Executor,
+  dialect: SqlDialect,
+  omitViewEvents = false,
+) {
   const statements: D1Statement[] = [];
   if (dialect === "postgres")
     statements.push({ sql: "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" });
   statements.push({ sql: "SELECT * FROM site_settings WHERE id='main'" });
-  for (const table of BACKUP_TABLES)
+  const tables = BACKUP_TABLES.filter(
+    (table) => !omitViewEvents || table !== "view_events",
+  );
+  for (const table of tables)
     statements.push({
       sql: `SELECT * FROM ${table} LIMIT ${MAX_BACKUP_ROWS + 1}`,
     });
   const results = await db.batch(statements);
   if (dialect === "postgres") results.shift();
   const [settings] = results.shift()!;
-  return backupDataSchema.parse({
+  const snapshot = {
     settings,
+    ...(omitViewEvents ? { view_events: [], view_events_omitted: true } : {}),
     ...Object.fromEntries(
-      BACKUP_TABLES.map((table, index) => [table, results[index]]),
+      tables.map((table, index) => [table, results[index]]),
     ),
-  });
+  };
+  const table = oversizedBackupTable(snapshot);
+  if (table)
+    throw Object.assign(new Error("Backup table row limit exceeded"), {
+      code: `BACKUP_ROW_LIMIT:${table}`,
+    });
+  return backupDataSchema.parse(snapshot);
 }
 
 export async function restoreSqlBackup(

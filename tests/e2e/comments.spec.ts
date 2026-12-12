@@ -4,7 +4,7 @@ import { expect, test } from "./fixtures";
 test("a reader submits a comment and the administrator approves it before publication", async ({
   page,
 }) => {
-  const content = `审核流程 ${randomUUID()}`;
+  const content = `审核流程 A & B < 3 ${randomUUID()}`;
   await page.goto("/posts/e2e-comments");
   await page.getByRole("button", { name: "写评论", exact: true }).click();
   await page.getByLabel("你的名字", { exact: true }).fill("E2E moderation");

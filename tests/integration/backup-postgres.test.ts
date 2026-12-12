@@ -84,6 +84,24 @@ describe.skipIf(!url)("native PostgreSQL backup contract", () => {
   const restore = (payload: BackupData) =>
     admin.rpc("quietpress_restore_backup", { payload, editor_id: owner });
 
+  it("exports and restores post totals while explicitly omitting only event details", async () => {
+    await db.query("UPDATE posts SET views_count=321 WHERE id=?", [post]);
+    const result = await admin.rpc(
+      "quietpress_export_backup_without_view_events",
+    );
+    expect(result.error).toBeNull();
+    const data = result.data as BackupData;
+    expect(data.view_events_omitted).toBe(true);
+    expect(data.view_events).toEqual([]);
+    expect(data.posts[0].views_count).toBe(321);
+    expect((await snapshot()).view_events).toHaveLength(1);
+    await clearContent();
+    expect((await restore(data)).error).toBeNull();
+    const restored = await snapshot();
+    expect(restored.view_events).toEqual([]);
+    expect(restored.posts[0].views_count).toBe(321);
+  });
+
   it("round-trips all relational content and preserves target deployment settings", async () => {
     const data = await snapshot();
     expect(JSON.stringify(data)).not.toContain("password");

@@ -18,20 +18,29 @@ export interface ActiveStorage {
   settings: SiteSettings | null;
 }
 
-export async function getActiveStorage(
-  db: DataClient,
-  resolveStorage: ResolveStorageProvider = getStorageProvider,
-): Promise<ActiveStorage> {
-  const { data: settings } = await db
+export async function readStorageSelection(db: DataClient) {
+  const { data: settings, error } = await db
     .from("site_settings")
     .select("*")
     .eq("id", "main")
     .maybeSingle<SiteSettings>();
-
+  if (error) throw new Error("无法读取媒体存储设置。", { cause: error });
   const providerName = normalizeStorageProvider(
     settings?.storage_provider || process.env.STORAGE_PROVIDER || "supabase",
   );
-  const providerStatus = getStorageProviderEnvironmentStatus(providerName);
+  return {
+    settings,
+    providerName,
+    providerStatus: getStorageProviderEnvironmentStatus(providerName),
+  };
+}
+
+export async function getActiveStorage(
+  db: DataClient,
+  resolveStorage: ResolveStorageProvider = getStorageProvider,
+): Promise<ActiveStorage> {
+  const { settings, providerName, providerStatus } =
+    await readStorageSelection(db);
 
   if (!providerStatus.configured) {
     throw new Error(

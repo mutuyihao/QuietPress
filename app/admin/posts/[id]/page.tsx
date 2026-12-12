@@ -4,6 +4,7 @@ import {
   getAllTagsAdmin,
   getSiteSettingsAdmin,
 } from "@/lib/admin-queries";
+import { getDefaultSiteUrl } from "@/lib/env";
 import { getImageUploadConfig } from "@/lib/image-upload-config";
 import { PostEditor } from "@/components/post-editor";
 import { RevisionViewer } from "@/components/revision-viewer";
@@ -30,6 +31,8 @@ export default async function EditPostPage({ params }: EditPostPageProps) {
         <h1 className="admin-page-title">编辑文章</h1>
       </div>
       <PostEditor
+        cronConfigured={Boolean(process.env.CRON_SECRET)}
+        siteUrl={getDefaultSiteUrl()}
         key={post.id}
         post={post}
         allTags={tags}

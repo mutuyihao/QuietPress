@@ -9,9 +9,10 @@ describe("application database schema history", () => {
   });
   afterEach(() => fixture.sqlite.close());
   async function removeVersionThree() {
+    await fixture.db.query("DROP TABLE mcp_mutations");
     await fixture.db.query("DROP TABLE import_operations");
     await fixture.db.query(
-      "DELETE FROM quietpress_schema_migrations WHERE version=4",
+      "DELETE FROM quietpress_schema_migrations WHERE version IN (4,5)",
     );
     for (const trigger of [
       "posts_initial_version",
@@ -43,6 +44,26 @@ describe("application database schema history", () => {
       )[0],
     );
 
+  it("upgrades v4 without changing content or the prior ledger, then detects a missing receipt table", async () => {
+    const { db } = fixture;
+    await db.query("DROP TABLE mcp_mutations");
+    await db.query("DELETE FROM quietpress_schema_migrations WHERE version=5");
+    await db.query(
+      "INSERT INTO posts(id,title,slug,content_markdown) VALUES('p','Keep','keep','body')",
+    );
+    const ledger =
+      "SELECT * FROM quietpress_schema_migrations WHERE version <= 4 ORDER BY version";
+    const history = await db.query(ledger);
+    const rows = await db.query("SELECT * FROM posts");
+    await initializeD1Schema(db);
+    await initializeD1Schema(db);
+    expect(await db.query(ledger)).toEqual(history);
+    expect(await db.query("SELECT * FROM posts")).toEqual(rows);
+    expect(await db.query("SELECT * FROM mcp_mutations")).toEqual([]);
+    await db.query("DROP TABLE mcp_mutations");
+    await expect(initializeD1Schema(db)).rejects.toThrow();
+  });
+
   it("adopts an unversioned site once even when initializers overlap", async () => {
     const db = fixture.db;
     await removeVersionThree();
@@ -56,6 +77,7 @@ describe("application database schema history", () => {
       { version: 2, name: "management_indexes" },
       { version: 3, name: "post_write_protocol" },
       { version: 4, name: "import_receipts" },
+      { version: 5, name: "mcp_mutations" },
     ]);
     expect(await db.query("SELECT title FROM posts")).toEqual([
       { title: "Existing" },
@@ -97,12 +119,12 @@ describe("application database schema history", () => {
   it("stops before applying DDL on newer or inconsistent histories", async () => {
     await fixture.db.query("DROP INDEX posts_status_updated");
     await fixture.db.query(
-      "INSERT INTO quietpress_schema_migrations VALUES(5,'future','2027-01-01')",
+      "INSERT INTO quietpress_schema_migrations VALUES(6,'future','2027-01-01')",
     );
     await expect(initializeD1Schema(fixture.db)).rejects.toThrow("更新版本");
     expect(await hasIndex()).toBe(false);
     await fixture.db.query(
-      "DELETE FROM quietpress_schema_migrations WHERE version IN (1,5)",
+      "DELETE FROM quietpress_schema_migrations WHERE version IN (1,6)",
     );
     await expect(initializeD1Schema(fixture.db)).rejects.toThrow("不连续");
   });

@@ -717,7 +717,7 @@ export function MigrationManager() {
                     导入站点内容设置
                   </span>
                   <span className="mt-1 block text-xs text-muted-foreground">
-                    会导入站点名称、描述、关于页、社交链接、评论和图片上传配置；目标站点的存储后端环境变量不会被改动。
+                    导入站名、描述、关于页、社交链接、评论和上传配置。保留本站域名与存储后端，域名可在站点设置中单独修改。
                   </span>
                 </span>
               </label>
@@ -750,7 +750,7 @@ export function MigrationManager() {
                 </h3>
                 {preview.conflicts.posts.length === 0 ? (
                   <p className="rounded-lg border border-border px-4 py-3 text-sm text-muted-foreground">
-                    未发现同 slug 文章。
+                    未发现与现有文章或历史链接冲突的地址。
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -785,10 +785,12 @@ export function MigrationManager() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="skip">跳过现有文章</SelectItem>
-                            <SelectItem value="overwrite">
-                              覆盖现有文章
-                            </SelectItem>
+                            <SelectItem value="skip">跳过导入</SelectItem>
+                            {!conflict.redirect && (
+                              <SelectItem value="overwrite">
+                                覆盖现有文章
+                              </SelectItem>
+                            )}
                             <SelectItem value="duplicate">
                               另存为副本
                             </SelectItem>

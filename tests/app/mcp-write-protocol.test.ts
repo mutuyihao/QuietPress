@@ -38,7 +38,17 @@ beforeEach(async () => {
   vi.mocked(createServiceDataClient).mockImplementation((actorId) =>
     createD1DataClient(fixture.db, "service", actorId),
   );
-  const scopes = ["posts:read", "posts:write", "migration:write"] as const;
+  const scopes = [
+    "posts:read",
+    "posts:write",
+    "posts:publish",
+    "posts:delete",
+    "tags:write",
+    "comments:moderate",
+    "settings:write",
+    "analytics:read",
+    "migration:write",
+  ] as const;
   const client = await createMcpClient(service, {
     name: "Protocol regression",
     createdBy: owner,
@@ -305,5 +315,151 @@ describe("MCP write parameters through authenticated JSON-RPC", () => {
     expect(await fixture.db.query("SELECT count(*) AS n FROM posts")).toEqual([
       { n: 2 },
     ]);
+  });
+});
+
+describe("confirmed MCP commands", () => {
+  it("keeps a later archive when an original publish is replayed, including across deletion", async () => {
+    const article = value(await call("blog.create_post_draft", draftArgs()));
+    const publish = {
+      id: article.id,
+      confirm: true,
+      idempotency_key: randomUUID(),
+    };
+    const first = value(await call("blog.publish_post", publish));
+    expect(first).toMatchObject({
+      id: article.id,
+      status: "published",
+      replayed: false,
+    });
+    const archive = {
+      ...publish,
+      idempotency_key: randomUUID(),
+      expected_version: first.content_version,
+    };
+    const archived = value(await call("blog.archive_post", archive));
+    expect(value(await call("blog.publish_post", publish))).toEqual({
+      ...first,
+      replayed: true,
+    });
+    expect(
+      value(await call("blog.get_post", { id: article.id })),
+    ).toMatchObject({
+      status: "archived",
+      content_version: archived.content_version,
+    });
+    const reuse = await call("blog.publish_post", {
+      ...publish,
+      id: randomUUID(),
+    });
+    expect(reuse.error.data.code).toBe("REQUEST_ID_REUSED");
+    for (const name of [
+      "blog.publish_post",
+      "blog.archive_post",
+      "blog.delete_post",
+    ]) {
+      const stale = await call(name, {
+        ...publish,
+        idempotency_key: randomUUID(),
+        expected_version: first.content_version,
+      });
+      expect(stale.error.data.code).toBe("POST_CONFLICT");
+    }
+    const remove = {
+      ...publish,
+      idempotency_key: randomUUID(),
+      expected_version: archived.content_version,
+    };
+    expect(value(await call("blog.delete_post", remove))).toEqual({
+      id: article.id,
+      deleted: true,
+      replayed: false,
+    });
+    expect(value(await call("blog.delete_post", remove))).toEqual({
+      id: article.id,
+      deleted: true,
+      replayed: true,
+    });
+    expect(value(await call("blog.publish_post", publish))).toEqual({
+      ...first,
+      replayed: true,
+    });
+    expect(await fixture.db.query("SELECT id FROM posts")).toEqual([]);
+  });
+  it("normalizes map order, rejects changed settings, and replays without overwriting fresh values", async () => {
+    const original = {
+      site_name: "First",
+      social_links: { x: "X", y: "Y" },
+      comments_enabled: false,
+      confirm: true,
+      idempotency_key: randomUUID(),
+    };
+    const first = value(await call("blog.update_site_settings", original));
+    expect(first).toMatchObject({ site_name: "First", replayed: false });
+    value(
+      await call("blog.update_site_settings", {
+        site_name: "Second",
+        idempotency_key: randomUUID(),
+        confirm: true,
+      }),
+    );
+    expect(
+      value(
+        await call("blog.update_site_settings", {
+          ...original,
+          social_links: { y: "Y", x: "X" },
+        }),
+      ),
+    ).toEqual({ ...first, replayed: true });
+    expect(
+      (
+        await call("blog.update_site_settings", {
+          ...original,
+          site_name: "Third",
+        })
+      ).error.data.code,
+    ).toBe("REQUEST_ID_REUSED");
+    expect(value(await call("blog.get_site_settings", {}))).toMatchObject({
+      site_name: "Second",
+      comments_enabled: false,
+      social_links: { x: "X", y: "Y" },
+    });
+  });
+  it("does not delete recreated tags or comments on retry; aggregates counts at the database", async () => {
+    const post = value(await call("blog.create_post_draft", draftArgs()));
+    const tag = randomUUID(),
+      comment = randomUUID();
+    async function insert() {
+      await fixture.db.query(
+        "INSERT INTO tags(id,name,slug) VALUES(?,'Tag','tag')",
+        [tag],
+      );
+      await fixture.db.query(
+        "INSERT INTO comments(id,post_id,content) VALUES(?,?,'Reply')",
+        [comment, post.id],
+      );
+    }
+    const cmd = {
+      action: "delete",
+      confirm: true,
+      idempotency_key: randomUUID(),
+    };
+    await insert();
+    for (const replayed of [false, true]) {
+      expect(
+        value(await call("blog.manage_tags", { ...cmd, id: tag })),
+      ).toMatchObject({ deleted: true, replayed, slug: "tag" });
+      expect(
+        value(await call("blog.moderate_comment", { ...cmd, id: comment })),
+      ).toMatchObject({ deleted: true, replayed });
+      if (!replayed) await insert();
+    }
+    expect(await fixture.db.query("SELECT id FROM tags")).toEqual([
+      { id: tag },
+    ]);
+    expect(value(await call("blog.get_analytics_summary", {}))).toMatchObject({
+      posts: { total: 1, draft: 1 },
+      comments: { total: 1, pending: 1 },
+    });
   });
 });

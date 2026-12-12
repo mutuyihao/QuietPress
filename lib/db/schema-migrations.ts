@@ -1,5 +1,5 @@
 import type { D1Executor, D1Statement } from "./d1/transport";
-import type { SqlDialect } from "./d1/dialect";
+import { dialects, type SqlDialect } from "./d1/dialect";
 import { postWriteSchema } from "./d1/post-write-schema";
 import { importReceiptSchema } from "./d1/import-receipt-schema";
 
@@ -24,6 +24,17 @@ function applicationMigrations(
     },
     { name: "post_write_protocol", statements: postWriteSchema(dialect) },
     { name: "import_receipts", statements: importReceiptSchema(dialect) },
+    {
+      name: "mcp_mutations",
+      statements: [
+        `CREATE TABLE mcp_mutations (
+        editor_id TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, attempt_id TEXT NOT NULL,
+        code TEXT, result_slug TEXT, result_version TEXT,
+        created_at TEXT NOT NULL DEFAULT (${dialects[dialect].utcNow}),
+        PRIMARY KEY(editor_id,operation_id)
+      )`,
+      ],
+    },
   ];
 }
 
@@ -45,6 +56,10 @@ async function verifyAppliedStructure(
   if (version >= 4)
     checks.push(
       "SELECT editor_id,operation_id,request_hash,attempt_id,state,media_result,media_provider,settings_imported,tags_created,tags_reused,tags_updated,posts_created,posts_overwritten,posts_skipped,posts_duplicated,created_at FROM import_operations WHERE FALSE",
+    );
+  if (version >= 5)
+    checks.push(
+      "SELECT editor_id,operation_id,request_hash,attempt_id,code,result_slug,result_version,created_at FROM mcp_mutations WHERE FALSE",
     );
   try {
     if (checks.length) await db.batch(checks.map((sql) => ({ sql })));

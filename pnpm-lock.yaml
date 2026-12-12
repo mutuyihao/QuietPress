@@ -133,6 +133,9 @@ importers:
       embla-carousel-react:
         specifier: 8.6.0
         version: 8.6.0(react@19.2.7)
+      htmlparser2:
+        specifier: 10.1.0
+        version: 10.1.0
       input-otp:
         specifier: 1.4.2
         version: 1.4.2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -142,6 +145,9 @@ importers:
       marked:
         specifier: ^18.0.4
         version: 18.0.4
+      micromark:
+        specifier: 4.0.2
+        version: 4.0.2
       next:
         specifier: 16.2.6
         version: 16.2.6(@babel/core@7.29.7)(@playwright/test@1.65.2)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)

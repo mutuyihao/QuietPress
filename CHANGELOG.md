@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added scheduling, rescheduling and cancellation in the editor, plus revision comparison and recovery into an independent draft.
+- Guarded bulk publication, archiving and deletion with per-article versions. Local draft recovery now distinguishes rejected tags, uncertain writes and stale receipts.
+- Added durable MCP mutation receipts and an optional expected article version. Existing installations require native schema 5 or the pending Supabase migrations. See the [MCP client changes](docs/ai-mcp-access.md).
+- Preserved destination URLs and historical links on import. Backups now rewrite image destinations without touching unrelated Markdown, group aliases of local files and offer an explicit option to omit individual view events.
+- Corrected analytics date ranges and view counts, comment rendering, cover validation, tag refresh, sitemap indexing and mobile admin navigation.
+
 - Added read-only migration status and deployment checks, explicit new-database initialization, and an existing-site Supabase upgrade path that preserves administrators.
 - Updated MCP authoring prompts and retry guidance for request IDs, content versions and import keys, with field-specific parameter errors and real OAuth/database regression coverage.
 

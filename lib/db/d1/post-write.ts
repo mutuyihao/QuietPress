@@ -138,9 +138,15 @@ export async function writePost(
   // SQLite/D1 serialize writes across the complete atomic batch.
   if (!isNew && dialect === "postgres")
     add("SELECT id FROM posts WHERE id=? FOR UPDATE", [postId]);
+  // D1 can collapse constraint errors into a generic transport failure.
+  // Missing tags must reject a fresh operation, but never hide a prior receipt.
+  const checkTags = dialect === "sqlite" && tags?.length;
+  const unavailable =
+    "EXISTS (SELECT 1 FROM json_each(?) t WHERE NOT EXISTS(SELECT 1 FROM tags WHERE tags.id=t.value))";
   add(
     `INSERT INTO post_write_operations(editor_id,request_id,request_hash,post_id,attempt_token,state)
-       VALUES(?,?,?,?,?,CASE WHEN ?=1 THEN 'pending' WHEN NOT EXISTS(SELECT 1 FROM posts WHERE id=?) THEN 'not_found' WHEN EXISTS(SELECT 1 FROM posts WHERE id=? AND content_version=?) THEN 'pending' ELSE 'conflict' END)
+       SELECT ?,?,?,?,?,CASE WHEN ?=1 THEN 'pending' WHEN NOT EXISTS(SELECT 1 FROM posts WHERE id=?) THEN 'not_found' WHEN EXISTS(SELECT 1 FROM posts WHERE id=? AND content_version=?) THEN 'pending' ELSE 'conflict' END
+       WHERE ${checkTags ? "NOT " + unavailable : "true"}
        ON CONFLICT(editor_id,request_id) DO NOTHING`,
     [
       editorId,
@@ -152,6 +158,7 @@ export async function writePost(
       postId,
       postId,
       expected ?? null,
+      ...(checkTags ? [JSON.stringify(tags)] : []),
     ],
   );
   const guard =
@@ -226,6 +233,13 @@ export async function writePost(
   );
   const results = await db.batch(statements);
   const row = results.at(-1)?.[0];
+  if (!row && checkTags && results.length === statements.length) {
+    // No receipt in this completed batch means the tag precondition prevented
+    // the guarded INSERT (and therefore every side effect).
+    throw Object.assign(new Error("Selected tags are unavailable"), {
+      code: "23503",
+    });
+  }
   if (!row) throw new Error("Post write receipt missing");
   if (row.request_hash !== hash)
     return { ok: false, code: "REQUEST_ID_REUSED" };

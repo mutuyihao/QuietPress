@@ -1,5 +1,6 @@
 "use client";
 
+import { commentText } from "@/lib/comment-text";
 import { useEffect, useRef, useState } from "react";
 import { formatDate } from "@/lib/blog-utils";
 import { readApiJson } from "@/lib/api-client";
@@ -183,8 +184,8 @@ function CommentItem({
             {formatDate(comment.created_at)}
           </span>
         </div>
-        <p className="text-[14px] text-muted-foreground leading-relaxed">
-          {comment.content}
+        <p className="whitespace-pre-wrap wrap-anywhere text-[14px] text-muted-foreground leading-relaxed">
+          {commentText(comment.content)}
         </p>
         <div className="flex items-center gap-3">
           {!readOnly && state !== "editing" && (

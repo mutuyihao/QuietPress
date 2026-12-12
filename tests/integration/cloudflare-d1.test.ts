@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { verifyMcpMutationContract } from "../helpers/mcp-mutation-contract";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { getD1Executor } from "@/lib/db/d1/transport";
@@ -109,6 +110,7 @@ describe.skipIf(!modulePath)("Cloudflare D1 runtime", () => {
       );
       await verifyPostWriteContract(db, owner, "sqlite");
       await verifyImportReceiptContract(db, owner, "sqlite");
+      await verifyMcpMutationContract(db, owner, "sqlite");
       await verifyPublicReadContract(db, createD1DataClient(db, "public"));
     } finally {
       vi.unstubAllGlobals();
@@ -193,6 +195,20 @@ describe.skipIf(!modulePath)("Cloudflare D1 runtime", () => {
       const exported = await admin.rpc("quietpress_export_backup");
       expect(exported.error).toBeNull();
       const payload = exported.data as BackupData;
+      const compact = await admin.rpc(
+        "quietpress_export_backup_without_view_events",
+      );
+      expect(compact.error).toBeNull();
+      expect(compact.data).toEqual({
+        ...payload,
+        view_events: [],
+        view_events_omitted: true,
+      });
+      expect(payload.view_events).toHaveLength(1);
+      expect(
+        (await reader.rpc("quietpress_export_backup_without_view_events"))
+          .error,
+      ).toBeTruthy();
       expect(JSON.stringify(payload)).not.toContain("password_hash");
       expect(payload.comments).toHaveLength(2);
       const restore = () =>

@@ -95,6 +95,7 @@ export function useLocalDraft({
     onRestore: (values: PostDraftValues) => void;
   }>({ state, values, recovery, ready, onRestore });
   const ownedDraft = useRef<string | null>(null);
+  const restoredSource = useRef<RecoverablePostDraft | null>(null);
   const key = draftKey(null, sessionId);
   useLayoutEffect(() => {
     latest.current = { state, values, recovery, ready, onRestore };
@@ -123,6 +124,23 @@ export function useLocalDraft({
           ownedDraft.current = null;
         }
       } else {
+        // An unedited recovery can keep using its exact source. Fork only on
+        // our first change, or when the other tab replaces/removes that copy.
+        const source = restoredSource.current;
+        if (
+          source &&
+          !ownedDraft.current &&
+          source.draft.postId === current.state.postId &&
+          source.draft.baseVersion === current.state.version &&
+          (source.draft.conflictCode ?? null) === current.state.conflictCode &&
+          (source.draft.pendingSubmission ?? null) === current.state.pending &&
+          sameDraftValues(source.draft.values, current.values) &&
+          localStorage.getItem(source.key) === source.raw
+        ) {
+          setStorageFailed(false);
+          setSavedLocally(true);
+          return;
+        }
         const draft: LocalPostDraft = {
           schema: 2,
           sessionId,
@@ -140,6 +158,7 @@ export function useLocalDraft({
         const raw = JSON.stringify(draft);
         localStorage.setItem(key, raw);
         ownedDraft.current = raw;
+        restoredSource.current = null;
       }
       setStorageFailed(false);
       setSavedLocally(true);
@@ -266,6 +285,7 @@ export function useLocalDraft({
       if (event.storageArea && event.storageArea !== localStorage) return;
       if (!event.key || !isDraftStorageKey(event.key, current.state.postId))
         return;
+      if (event.key === restoredSource.current?.key) flushDraft();
       if (event.key === key) {
         if (event.newValue !== ownedDraft.current) {
           setOtherSessionChanged(true);
@@ -333,6 +353,7 @@ export function useLocalDraft({
   const restoreRecovery = () => {
     if (!selectedRecovery) return;
     const restored = selectedRecovery.draft;
+    restoredSource.current = selectedRecovery;
     // Never silently rebase an old draft onto the freshly loaded article.
     const next = recoveredState(selectedRecovery);
     if (next.postId && !next.pending && next.version !== serverVersion)
@@ -364,7 +385,13 @@ export function useLocalDraft({
       submittedValues: structuredClone(current.values),
       submitStatus:
         !current.state.postId ||
-        current.values.status !== current.state.values.status,
+        current.values.status !== current.state.values.status ||
+        (current.values.status === "scheduled" &&
+          current.values.scheduledAt !== current.state.values.scheduledAt),
+      clearSchedule:
+        current.state.values.status === "scheduled" &&
+        (current.values.status === "draft" ||
+          current.values.status === "archived"),
     };
     commitState({ ...current.state, pending });
     flushDraft();
@@ -379,6 +406,8 @@ export function useLocalDraft({
         "POST_CONFLICT",
         "REQUEST_ID_REUSED",
         "POST_NOT_FOUND",
+        "TAG_SELECTION_INVALID",
+        "INVALID_SCHEDULE",
         "VALIDATION_ERROR",
         "INVALID_REQUEST",
       ].includes(code)
@@ -471,6 +500,25 @@ export function useLocalDraft({
     });
     flushDraft();
   };
+  const startAsNewDraft = () => {
+    const current = latest.current;
+    if (current.state.pending || !current.state.conflictCode) return;
+    const copy = { ...current.values, status: "draft" as const };
+    delete copy.scheduledAt;
+    clearPostDraftContinuation(document, sessionId);
+    commitState({
+      postId: null,
+      version: null,
+      draftId: crypto.randomUUID(),
+      values: { ...copy, title: "", content: "" },
+      pending: null,
+      conflictCode: null,
+      sources: [],
+    });
+    latest.current = { ...latest.current, values: copy };
+    current.onRestore(copy);
+    flushDraft();
+  };
   const clearDraft = () => {
     clearPostDraftContinuation(document, sessionId);
     const current = latest.current;
@@ -491,6 +539,8 @@ export function useLocalDraft({
 
   return {
     postId: state.postId,
+    version: state.version,
+    startAsNewDraft,
     savedValues: state.values,
     pendingSubmission: state.pending,
     conflictCode: state.conflictCode,

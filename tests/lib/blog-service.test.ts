@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PostWithTags } from "@/lib/types";
 import { createRepositories } from "@/lib/db";
 import { revalidatePostVisibility } from "@/lib/blog/revalidation";
-import { setBlogPostStatus, updateBlogPost } from "@/lib/blog-service";
+import {
+  runConfirmedMutation,
+  getBlogAnalyticsSummary,
+  updateBlogPost,
+} from "@/lib/blog-service";
 
 vi.mock("@/lib/db", () => ({
   createRepositories: vi.fn(),
@@ -93,26 +97,50 @@ describe("updateBlogPost", () => {
   });
 });
 
-describe("setBlogPostStatus", () => {
-  it("uses the same manual publication operation for archived MCP posts", async () => {
-    const existing = {
-      ...createExistingPost(),
-      status: "archived",
-      published_at: "2020-01-01T00:00:00Z",
-    };
-    const posts = {
-      getById: vi.fn().mockResolvedValue(existing),
-      updateStatus: vi.fn().mockResolvedValue(undefined),
-    };
-    vi.mocked(createRepositories).mockReturnValue({ posts } as never);
+describe("confirmed MCP writes", () => {
+  it("invalidates the original slug even after losing a publication response", async () => {
+    const post = "11111111-1111-4111-8111-111111111111";
+    const version = "22222222-2222-4222-8222-222222222222";
+    const rpc = vi.fn().mockResolvedValue({
+      data: { slug: "stable-slug", content_version: version, replayed: true },
+      error: null,
+    });
+    const command = { action: "publish_post", id: post } as const;
+    await expect(
+      runConfirmedMutation(
+        { supabase: { rpc } as never, userId: "user-id" },
+        "client",
+        "publish-once",
+        command,
+      ),
+    ).resolves.toEqual({
+      id: post,
+      status: "published",
+      replayed: true,
+      slug: "stable-slug",
+      content_version: version,
+    });
+    expect(rpc).toHaveBeenCalledWith("quietpress_mcp_mutation", {
+      editor_id: "user-id",
+      operation_id: expect.stringMatching(/^[0-9a-f]{64}$/),
+      request_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      command,
+    });
+    expect(revalidatePostVisibility).toHaveBeenCalledWith(["stable-slug"]);
+  });
 
-    await setBlogPostStatus(
-      { supabase: {} as never, userId: "user-id" },
-      existing.id,
-      "published",
-    );
-
-    expect(posts.updateStatus).toHaveBeenCalledWith([existing.id], "published");
-    expect(revalidatePostVisibility).toHaveBeenCalledWith([existing.slug]);
+  it("never reports a database failure as zero articles or comments", async () => {
+    const rpc = vi
+      .fn()
+      .mockResolvedValue({ data: null, error: { message: "read failed" } });
+    vi.mocked(createRepositories).mockReturnValue({
+      settings: { get: async () => ({ site_name: "Test" }) },
+    } as never);
+    await expect(
+      getBlogAnalyticsSummary({
+        supabase: { rpc } as never,
+        userId: "user-id",
+      }),
+    ).rejects.toThrow("Analytics unavailable");
   });
 });

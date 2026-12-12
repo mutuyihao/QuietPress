@@ -120,6 +120,7 @@ export async function createBenchmarkFixture(size: number) {
       "UPDATE posts SET content_version=? WHERE id=?",
     );
     const digest = createHash("sha256");
+    let indexablePosts = 0;
     const statusCounts = {
       all: size,
       draft: 0,
@@ -147,6 +148,8 @@ export async function createBenchmarkFixture(size: number) {
               ? "scheduled"
               : "published";
       statusCounts[status]++;
+      const noindex = index % 13 === 0;
+      if (status === "published" && !noindex) indexablePosts++;
       const created = new Date(
         Date.UTC(2024, 0, 1) + index * 60_000,
       ).toISOString();
@@ -163,7 +166,7 @@ export async function createBenchmarkFixture(size: number) {
         `Article ${index + 1} | QuietPress`,
         content.slice(300, 440),
         null,
-        index % 13 === 0 ? 1 : 0,
+        Number(noindex),
         8,
         (index * 17) % 10000,
         status === "published"
@@ -185,6 +188,7 @@ export async function createBenchmarkFixture(size: number) {
       db,
       sqlite,
       statusCounts,
+      indexablePosts,
       fixtureSha256: digest.digest("hex"),
       reset(capture = false) {
         metrics = emptyMetrics();
@@ -350,6 +354,7 @@ async function wideSitemap(client: DataClient) {
       .select(POST_WITH_TAGS_SELECT)
       .eq("status", "published")
       .lte("published_at", FIXED_NOW)
+      .eq("noindex", false)
       .order("id", { ascending: true })
       .limit(1000);
     if (cursor) request = request.gt("id", cursor);
@@ -551,10 +556,7 @@ export async function benchmarkContent(options: BenchmarkOptions) {
                 ({ slug, updated_at }) => ({ slug, updated_at }),
               );
             assert.deepEqual(map(a), map(b));
-            assert.equal(
-              (b as unknown[]).length,
-              fixture.statusCounts.published,
-            );
+            assert.equal((b as unknown[]).length, fixture.indexablePosts);
           },
           options.samples,
           options.warmups,
@@ -565,6 +567,7 @@ export async function benchmarkContent(options: BenchmarkOptions) {
         bodyBytesPerPost: BODY_BYTES,
         tagsPerPost: 2,
         statusCounts: fixture.statusCounts,
+        indexablePosts: fixture.indexablePosts,
         fixtureSha256: fixture.fixtureSha256,
         scenarios,
       });
@@ -598,7 +601,7 @@ export async function benchmarkContent(options: BenchmarkOptions) {
       clientProps:
         "Admin component props serialized as JSON, not measured RSC traffic",
       baseline:
-        "same filters, ordering and page sizes with full article projection; sitemap uses the same 1000-row id cursor",
+        "same filters, ordering and page sizes with full article projection; sitemap excludes noindex posts and uses the same 1000-row id cursor",
       limitations:
         "No claim about end-to-end site speed, cold starts, hosted database latency, browser metrics or production cache hit rates",
     },

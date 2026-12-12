@@ -1,5 +1,7 @@
+import { mutateSelectedPosts } from "./selected-posts";
 import { randomUUID } from "node:crypto";
 import { dialects, jsonTextValues, type SqlDialect } from "./dialect";
+import { mcpAnalytics, mutateWithReceipt } from "./mcp-mutations";
 import { importD1Package } from "./import";
 import { exportSqlBackup, restoreSqlBackup } from "./backup";
 import { readPostWriteReceipt, writePost } from "./post-write";
@@ -350,10 +352,23 @@ export async function executeD1Rpc(
   }
   if (access === "public") throw new Error("Unauthorized");
   switch (name) {
+    case "quietpress_mutate_selected_posts":
+      return mutateSelectedPosts(db, args, dialect);
+    case "quietpress_mcp_mutation":
+      return mutateWithReceipt(
+        db,
+        args,
+        requireEditor(access, userId, args.editor_id),
+        dialect,
+      );
+    case "quietpress_mcp_analytics":
+      return mcpAnalytics(db);
     case "quietpress_admin_posts":
       return adminPostPage(db, args, dialect);
     case "quietpress_export_backup":
       return exportSqlBackup(db, dialect);
+    case "quietpress_export_backup_without_view_events":
+      return exportSqlBackup(db, dialect, true);
     case "quietpress_save_post_v2":
       return writePost(
         db,
@@ -389,7 +404,7 @@ export async function executeD1Rpc(
       );
     case "get_daily_views":
       return db.query(
-        "SELECT substr(viewed_at, 1, 10) AS view_date, count(*) AS view_count FROM view_events WHERE substr(viewed_at, 1, 10) BETWEEN ? AND ? GROUP BY substr(viewed_at, 1, 10) ORDER BY view_date",
+        "SELECT substr(viewed_at, 1, 10) AS view_date, count(*) AS count FROM view_events WHERE substr(viewed_at, 1, 10) BETWEEN ? AND ? GROUP BY substr(viewed_at, 1, 10) ORDER BY view_date",
         [args.start_date, args.end_date],
       );
     case "get_top_posts_daily":

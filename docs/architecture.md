@@ -73,7 +73,7 @@ docs/                 项目文档
 - `POST /api/admin/migration/import`: 按管理员选择写入迁移包内容。
 - `GET/POST /api/admin/backup`: 导出含图片字节的 v2 内容备份，或校验后原子恢复到空站，保留目标部署配置。
 - `POST /api/admin/upload`: 图片上传。
-- `GET /api/admin/revisions`: 文章修订历史。
+- `GET/POST /api/admin/revisions` 支持查看历史修订和从指定修订另存独立草稿。
 - `GET/POST /api/mcp`: Remote MCP Streamable HTTP 入口。
 - `GET /.well-known/oauth-protected-resource`: MCP OAuth protected-resource metadata。
 - `GET /.well-known/oauth-authorization-server`: OAuth authorization-server metadata。
@@ -93,7 +93,7 @@ docs/                 项目文档
 - `site_settings`: 站点设置。
 - `view_events`: 浏览事件。
 - `post_revisions`: 文章修订历史。
-- `post_write_operations`, `import_operations`: 持久化写入回执，仅通过受控写入/回执接口访问；不属于便携内容备份。
+- `post_write_operations`、`import_operations`、`mcp_mutations` 持久化写入回执，仅通过受控写入与回执接口访问，不属于便携内容备份。
 - `comments`: 评论。
 - `newsletter_subscribers`: 邮件订阅者预留表。
 - `media_objects`: 媒体库对象记录。
@@ -162,6 +162,7 @@ MCP tool 不直接绕过权限层：每次调用都要求有效 Bearer token、�
 - 公开文章列表、文章详情、归档、标签计数、sitemap 和标签 RSS 的数据缓存默认 5 分钟；站点设置和标签基础数据默认 1 小时。
 - 首页、分页页、文章页和标签页使用 SSG/ISR；文章和标签 slug 通过 `generateStaticParams` 预生成，新增内容仍允许按需回退。
 - Server Actions、MCP 内容写入、迁移导入和计划发布在内容变更后调用 `revalidatePath` 和 `revalidateTag`。
+- 标签元数据变化后立即刷新带标签的文章详情和标签页。站点地图只包括允许索引的已发布文章，robots.txt 和站点地图共用后台站点地址。
 - 单篇内容标签立即过期；等价 URL 编码共享规范化标签。重命名、可见性变化和不确定写入的回执重放同时失效历史别名查询，避免旧链接首访仍读到旧正文。
 - 仓储读取失败会抛出错误，只有成功的零行结果才表示没有内容；避免把暂时的数据库故障缓存为空首页或 404。
 - 标签页按发布时间和 ID 稳定分页，标签 RSS 独立读取最近 20 篇。评论后台按状态分页；媒体库使用有界目录/对象存储游标，搜索可继续扫描后续页。媒体用量独立按需获取、缓存 5 分钟，上传删除后失效。
@@ -171,6 +172,8 @@ MCP tool 不直接绕过权限层：每次调用都要求有效 Bearer token、�
 ## 编辑与内容恢复
 
 新文章及已有文章的本地草稿保存完整表单，按独立编辑会话隔离，兼容旧草稿格式。`content_version` 是独立内容版本令牌；正文、标签和发布状态变化会换版本，阅读量变化不会。数据库事务同时检查预期版本、更新内容与关联并保存回执；恢复旧稿保留旧基准，发生冲突时需要读取并核对服务器内容后才能采用新版本。
+
+文章选择保留选中时的 `content_version`。批量发布、归档或删除时，数据库逐篇按版本比较，返回已变更、未变更、冲突或已删除。单篇删除同样校验版本。MCP 发布、归档、删除及设置变更在同一事务内记录请求和结果。同一管理员和调用客户端对同一工具重试时，回执会标记历史结果。
 
 发送前保存请求 ID 与提交时完整快照。响应丢失后重放相同请求，收到回执后再提交续写；保存成功只确认提交时快照。跨标签页各自保留恢复副本，清理不会删除其他窗口随后修改的草稿。浏览器存储不可用时明确告警，并可下载本地副本。
 
@@ -223,5 +226,5 @@ Docker：
 - OAuth/MCP 端点保留协议规定的 JSON 结构；自有 API route 使用 `{ ok, data/error }` envelope。
 - 持久化限流使用当前数据库的服务端访问范围。数据库故障期间的内存降级按各进程独立计算。
 - 邮件订阅前台入口已隐藏；后端仅保留邮箱记录接口，不包含邮件发送、双重确认或退订流程。
-- 文章修订历史支持查看，但尚未支持 diff 和恢复。
+- 修订只记录标题、摘要和 Markdown 正文。另存为新草稿时不会覆盖原文或同步发布。
 - 许可证尚未选择，公开发布前需要决定。

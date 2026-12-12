@@ -60,17 +60,20 @@ export function planD1Import(
   if (dialect === "postgres") add("SELECT pg_advisory_xact_lock(17680201)", []);
   if (options.importSettings && payload.settings) {
     countInReceipt("settings_imported=1");
-    const entries = Object.entries(payload.settings).map(
-      ([k, v]) =>
-        [
-          k,
-          typeof v === "boolean"
-            ? Number(v)
-            : k === "social_links"
-              ? JSON.stringify(v)
-              : v,
-        ] as const,
-    );
+    // The destination owns its public URL, just as for a full restore.
+    const entries = Object.entries(payload.settings)
+      .filter(([key]) => key !== "base_url")
+      .map(
+        ([k, v]) =>
+          [
+            k,
+            typeof v === "boolean"
+              ? Number(v)
+              : k === "social_links"
+                ? JSON.stringify(v)
+                : v,
+          ] as const,
+      );
     const keys = entries.map(([k]) => k);
     add(
       `INSERT INTO site_settings (id, ${keys.join(", ")}, updated_at) VALUES ('main', ${keys.map(() => "?").join(", ")}, ?) ON CONFLICT(id) DO UPDATE SET ${[...keys, "updated_at"].map((k) => `${k} = excluded.${k}`).join(", ")}`,
@@ -109,7 +112,12 @@ export function planD1Import(
       else result.tags_reused++;
     });
   }
-  for (const post of payload.posts) {
+  // A generated copy always has a longer slug than its source. Claim
+  // package-owned slugs first so a copy cannot displace a later article.
+  const posts = [...payload.posts].sort(
+    (a, b) => b.slug.length - a.slug.length,
+  );
+  for (const post of posts) {
     const action = options.postActions[post.slug] ?? "skip";
     const occupied =
       "(EXISTS(SELECT 1 FROM posts WHERE slug=?) OR EXISTS(SELECT 1 FROM post_slug_redirects WHERE slug=?))";

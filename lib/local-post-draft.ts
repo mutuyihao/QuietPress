@@ -7,6 +7,7 @@ export interface PostDraftValues {
   coverImageUrl: string;
   selectedTags: string[];
   status: PostStatus;
+  scheduledAt?: string;
   seoTitle: string;
   seoDescription: string;
   canonicalUrl: string;
@@ -34,6 +35,7 @@ export interface PendingPostSubmission {
   expectedVersion: string | null;
   submittedValues: PostDraftValues;
   submitStatus: boolean;
+  clearSchedule?: boolean;
 }
 
 export interface DraftSource {
@@ -123,6 +125,8 @@ export function sameDraftValues(
         "noindex",
       ] as const
     ).every((key) => a[key] === b[key]) &&
+    (a.status !== "scheduled" ||
+      (a.scheduledAt ?? "") === (b.scheduledAt ?? "")) &&
     [...a.selectedTags].sort().join("\0") ===
       [...b.selectedTags].sort().join("\0")
   );
@@ -157,6 +161,9 @@ function parseValues(
     )
   )
     result.status = source.status as PostStatus;
+  if (result.status !== "scheduled") delete result.scheduledAt;
+  else if (typeof source.scheduledAt === "string")
+    result.scheduledAt = source.scheduledAt;
   if (typeof source.noindex === "boolean") result.noindex = source.noindex;
   return result;
 }
@@ -195,6 +202,7 @@ export function readLocalPostDraft(
         expectedVersion: pending.expectedVersion as string | null,
         submittedValues,
         submitStatus: pending.submitStatus,
+        ...(pending.clearSchedule === true ? { clearSchedule: true } : {}),
       };
     }
     return {

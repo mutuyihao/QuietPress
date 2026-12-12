@@ -117,3 +117,62 @@ test("two editors cannot silently overwrite each other", async ({
   );
   await other.close();
 });
+
+test("a stale batch selection cannot publish a newer draft", async ({
+  page,
+  context,
+  browser,
+}) => {
+  await signIn(page);
+  const title = `旧窗口 ${randomUUID()}`;
+  const changedTitle = `新稿 ${randomUUID()}`;
+  await page.getByLabel("标题", { exact: true }).fill(title);
+  await body(page).fill("最初的草稿");
+  await page.getByRole("button", { name: "创建", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin$/);
+  const row = page.getByRole("row").filter({ hasText: title });
+  const editUrl = await row
+    .getByRole("link", { name: "编辑", exact: true })
+    .getAttribute("href");
+  await page.setViewportSize({ width: 320, height: 812 });
+  // The chart resize observer may still be applying the previous viewport.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    )
+    .toBe(true);
+  await expect(
+    row.getByRole("link", { name: title, exact: true }),
+  ).toBeInViewport();
+  await row
+    .getByRole("button", { name: "选择文章：" + title, exact: true })
+    .click();
+  const other = await context.newPage();
+  await other.goto(editUrl!);
+  await expect(body(other)).toContainText("最初的草稿");
+  await other.getByLabel("标题", { exact: true }).fill(changedTitle);
+  await body(other).fill("作者尚未确认的新正文");
+  await other.getByRole("button", { name: "更新", exact: true }).click();
+  await expect(other).toHaveURL(/\/admin$/);
+  await other.close();
+  await expect(row).toBeVisible();
+  await page.getByRole("button", { name: "批量发布", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: title }),
+  ).toContainText("内容已变化");
+  await expect(
+    page.getByRole("row").filter({ hasText: changedTitle }),
+  ).toContainText("草稿");
+  const reader = await browser.newPage();
+  try {
+    await reader.goto(new URL("/", page.url()).href);
+    await expect(reader.locator("main h2").first()).toBeVisible();
+    await expect(
+      reader.getByRole("heading", { name: changedTitle, exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});

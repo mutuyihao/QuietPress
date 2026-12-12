@@ -6,6 +6,7 @@ import {
 } from "@/lib/blog/cache-tags";
 import {
   revalidatePostContent,
+  revalidateTagContent,
   revalidatePostVisibility,
 } from "@/lib/blog/revalidation";
 
@@ -84,6 +85,23 @@ describe("public article cache invalidation", () => {
     expect(await getPostBySlug(encodedOldSlug)).toEqual(after);
     expect(await getPostBySlug(oldSlug)).toEqual(after);
     expect(mocks.read).toHaveBeenCalledTimes(4);
+  });
+
+  it("refreshes warmed article tag names and links immediately after a rename", async () => {
+    mocks.read.mockResolvedValue({
+      id: "p",
+      tags: [{ name: "Old", slug: "old" }],
+    });
+    await getPostBySlug("article");
+    mocks.read.mockResolvedValue({
+      id: "p",
+      tags: [{ name: "New", slug: "new" }],
+    });
+    revalidateTagContent("new");
+    expect(await getPostBySlug("article")).toMatchObject({
+      tags: [{ slug: "new" }],
+    });
+    expect(mocks.paths).toHaveBeenCalledWith("/tags/[slug]", "page");
   });
 
   it("invalidates all historical alias lookups immediately when visibility changes", async () => {

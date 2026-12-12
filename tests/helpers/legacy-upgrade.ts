@@ -117,7 +117,7 @@ export async function verifyLegacyUpgrade(db: D1Executor) {
   const history = await db.query(
     "SELECT * FROM quietpress_schema_migrations ORDER BY version",
   );
-  expect(history.length).toBeGreaterThanOrEqual(4);
+  expect(history.length).toBeGreaterThanOrEqual(5);
   await initializeD1Schema(db);
   expect(
     await db.query(

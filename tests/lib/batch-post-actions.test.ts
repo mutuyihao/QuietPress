@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { revalidatePath, revalidateTag } from "next/cache";
-import { batchDeletePosts, batchUpdatePosts, updatePost } from "@/lib/actions";
+import {
+  batchDeletePosts,
+  batchUpdatePosts,
+  updatePost,
+  deletePost,
+} from "@/lib/actions";
 import { createD1DataClient } from "@/lib/db/d1";
 import { POST_VISIBILITY_CACHE_TAG } from "@/lib/blog/cache-tags";
 import { openTestD1 } from "../helpers/d1";
@@ -105,10 +110,21 @@ it("keeps the database publication state when an editor changes only the article
   expect((await readPost())[0].status).toBe("draft");
 });
 
+async function selectPost(id: string) {
+  const [post] = await fixture.db.query(
+    "SELECT content_version FROM posts WHERE id=?",
+    [id],
+  );
+  return { id, expectedVersion: String(post.content_version) };
+}
+const missing = { id: "missing", expectedVersion: randomUUID() };
 it("expires the actual archived article and its aliases, and skips a repeated archive", async () => {
-  expect(
-    await batchUpdatePosts(["p", "p", "a", "missing"], "archived"),
-  ).toEqual({ success: true, count: 1 });
+  const [p, a] = await Promise.all([selectPost("p"), selectPost("a")]);
+  expect(await batchUpdatePosts([p, p, a, missing], "archived")).toEqual({
+    success: true,
+    count: 1,
+    skipped: [{ id: "missing", outcome: "missing" }],
+  });
   expect(revalidatePath).toHaveBeenCalledWith("/posts/live");
   expect(revalidatePath).not.toHaveBeenCalledWith("/posts/old");
   expect(revalidateTag).toHaveBeenCalledWith("posts", { expire: 0 });
@@ -117,25 +133,84 @@ it("expires the actual archived article and its aliases, and skips a repeated ar
     expire: 0,
   });
   vi.clearAllMocks();
-  expect(await batchUpdatePosts(["p", "a"], "archived")).toEqual({
+  expect(
+    await batchUpdatePosts([await selectPost("p"), a], "archived"),
+  ).toEqual({
     success: true,
     count: 0,
+    skipped: [],
   });
   expect(revalidatePath).not.toHaveBeenCalled();
   expect(revalidateTag).not.toHaveBeenCalled();
 });
 
 it("returns the real number deleted, including stale and duplicate selections", async () => {
-  expect(await batchDeletePosts(["p", "p", "a", "missing"])).toEqual({
+  const [p, a] = await Promise.all([selectPost("p"), selectPost("a")]);
+  expect(await batchDeletePosts([p, p, a, missing])).toEqual({
+    skipped: [{ id: "missing", outcome: "missing" }],
     success: true,
     count: 2,
   });
   expect(revalidatePath).toHaveBeenCalledWith("/posts/live");
   expect(revalidatePath).toHaveBeenCalledWith("/posts/old");
   vi.clearAllMocks();
-  expect(await batchDeletePosts(["p", "a"])).toEqual({
+  expect(await batchDeletePosts([p, a])).toEqual({
+    skipped: [
+      { id: "p", outcome: "missing" },
+      { id: "a", outcome: "missing" },
+    ],
     success: true,
     count: 0,
   });
   expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it("skips changed rows for publish and deletion while preserving revisions", async () => {
+  const [stale, unchanged] = await Promise.all([
+    selectPost("a"),
+    selectPost("p"),
+  ]);
+  await fixture.db.query(
+    "INSERT INTO post_revisions(post_id,title,content_markdown) VALUES('a','A','Old')",
+  );
+  await fixture.db.query(
+    "UPDATE posts SET content_markdown='Unreviewed new body' WHERE id='a'",
+  );
+  await fixture.db.query(
+    "UPDATE posts SET views_count=views_count+1 WHERE id='p'",
+  );
+  expect(await batchUpdatePosts([stale], "published")).toEqual({
+    success: true,
+    count: 0,
+    skipped: [{ id: "a", outcome: "conflict" }],
+  });
+  expect(await deletePost(stale.id, stale.expectedVersion)).toMatchObject({
+    success: false,
+    code: "POST_CONFLICT",
+  });
+  expect(await batchDeletePosts([stale, unchanged])).toEqual({
+    success: true,
+    count: 1,
+    skipped: [{ id: "a", outcome: "conflict" }],
+  });
+  expect(
+    await fixture.db.query("SELECT id,status,content_markdown FROM posts"),
+  ).toEqual([
+    { id: "a", status: "archived", content_markdown: "Unreviewed new body" },
+  ]);
+  expect(
+    await fixture.db.query("SELECT count(*) n FROM post_revisions"),
+  ).toEqual([{ n: 1 }]);
+  const fresh = await selectPost("a");
+  expect(await batchDeletePosts([fresh, stale])).toMatchObject({
+    success: false,
+    code: "INVALID_REQUEST",
+  });
+  expect(await deletePost(fresh.id, fresh.expectedVersion)).toEqual({
+    success: true,
+  });
+  expect(await deletePost(fresh.id, fresh.expectedVersion)).toMatchObject({
+    success: false,
+    code: "POST_NOT_FOUND",
+  });
 });

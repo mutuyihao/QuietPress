@@ -64,6 +64,17 @@ POST /oauth/revoke
 
 发布、删除、设置修改和迁移导入等高风险工具要求 `confirm: true` 和 `idempotency_key`。
 
+## 发布、归档、删除与设置变更
+
+这些操作要求 `confirm: true` 和 8–120 字符的 `idempotency_key`。请在发送前持久保存请求。管理员、OAuth 客户端和工具共同限定键的作用域。相同键和参数重试时，服务器只返回原操作回执并标记 `replayed: true`，不会再次执行。换参数重用同一键会收到 `REQUEST_ID_REUSED`。回执与业务变更在同一事务中提交，保存在当前部署中，不随 v2 备份迁移。
+
+- `blog.publish_post`、`blog.archive_post`、`blog.delete_post` 建议传入核对过的 `blog.get_post.content_version` 作为 `expected_version`。若内容已变化，操作被拒绝并返回 `POST_CONFLICT`。旧客户端仍可不传，此时首次执行会操作当时的文章版本。
+- 发布与归档返回 `{ id, slug, status, content_version, replayed }`。例如发布后又归档，重放最初的发布请求仍会收到历史发布回执，文章保持归档。需要当前状态或完整正文时请调用 `blog.get_post`。
+- 删除文章、`blog.manage_tags` 和 `blog.moderate_comment` 的删除操作返回 `id`、`deleted` 和 `replayed`。删除标签还返回 `slug`。
+- `blog.update_site_settings` 只返回本次提交的设置字段以及 `id` 和 `replayed`。需要当前完整设置时请调用 `blog.get_site_settings`。
+
+升级前已执行的上述旧请求没有历史回执，若此前响应丢失，请先重新核对现状。依赖旧版写入返回完整正文或设置的客户端需改用相应读取工具，并确保有 `posts:read` 权限。
+
 ## 文章版本与写入重试
 
 `blog.create_post_draft` 需要调用者生成 UUID `request_id`。更新前先用 `blog.get_post` 取得 `content_version`，调用 `blog.update_post` 时传入新的 `request_id` 和这个值作为 `expected_version`。更新与创建返回 `{ id, slug, content_version, request_id, replayed }` 回执；需要完整正文时再调用读取工具。
@@ -154,8 +165,8 @@ const imported = JSON.parse(importedResult.content[0].text);
 | JSON-RPC / 业务错误                          | 调用方处理                                                                                                                      |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `-32602`                                     | 根据 `error.data.tool`、`fields`、`issues` 和错误说明更新参数。缺少版本时先读取文章并重新核对编辑；不要由兼容层偷偷补最新版本。 |
-| `-32009` / `POST_CONFLICT`                   | 保留本地修改，重新读取、比较并合并；明确形成新修改后生成新 `request_id`。                                                       |
-| `-32009` / `REQUEST_ID_REUSED`               | 核对该 ID 原来的请求与回执；不同内容不能冒用旧 ID。                                                                             |
+| `-32009` / `POST_CONFLICT`                   | 保留本地修改，重新读取、比较并合并。明确形成新操作后生成新 `request_id` 或 `idempotency_key`。                                  |
+| `-32009` / `REQUEST_ID_REUSED`               | 核对原先的请求和回执，不同内容应使用独立的请求标识或幂等键。                                                                    |
 | `-32009` / `POST_NOT_FOUND`                  | 保留修改并核对文章是否已删除。                                                                                                  |
 | `-32010` / `MIGRATION_IMPORT_UNCERTAIN`      | 保留原包、原选项和原键，继续重放核对。                                                                                          |
 | `-32010` / `IMPORT_REQUEST_REUSED`           | 同一键对应了不同请求，先核对原操作，不要自动换键重导。                                                                          |
@@ -167,7 +178,7 @@ const imported = JSON.parse(importedResult.content[0].text);
 
 ## 启用步骤
 
-1. 确认已执行所有数据库迁移，包括 OAuth 的 `202606070002_quietpress_mcp_oauth.sql`、`202606070003_mcp_dynamic_client_registration.sql`，以及写入协议的 `202612050002_post_write_protocol.sql` 和导入回执的 `202612050003_import_receipts.sql`。数据库升级步骤见 [部署指南](setup.md)。
+1. 确认已执行所有数据库迁移，包括 OAuth 的 `202606070002_quietpress_mcp_oauth.sql`、`202606070003_mcp_dynamic_client_registration.sql`，以及写入协议的 `202612050002_post_write_protocol.sql`、导入回执的 `202612050003_import_receipts.sql` 以及 `202612120002_mcp_mutations.sql`。SQLite、原生 PostgreSQL 和 D1 需升级到第 5 版或更新版本。数据库升级步骤见 [部署指南](setup.md)。
 2. Supabase 部署需确认服务端具有 `SUPABASE_SERVICE_ROLE_KEY`、`SUPABASE_SECRET_KEY` 或安装配置中的服务端密钥；其他数据库沿用安装配置。
 3. 部署到 HTTPS 域名。生产环境不要通过明文 HTTP 暴露远程 MCP。
 4. 登录后台，进入 `/admin/ai-access`。

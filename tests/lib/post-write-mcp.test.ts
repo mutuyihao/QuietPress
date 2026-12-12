@@ -1,3 +1,4 @@
+import { verifyMcpMutationContract } from "../helpers/mcp-mutation-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   callMcpTool,
@@ -47,6 +48,36 @@ describe("MCP article version contract", () => {
   });
   afterEach(() => fixture.sqlite.close());
 
+  it("commits confirmed MCP operations once under concurrent retries", async () => {
+    await verifyMcpMutationContract(fixture.db, owner, "sqlite");
+  });
+  it("rolls back a failed claim and keeps keys local to each OAuth client", async () => {
+    context.access.scopes.push("posts:publish");
+    const draft = (await callMcpTool(context, "blog.create_post_draft", {
+      title: "Retriable draft",
+      content_markdown: "Body",
+      request_id: requestId,
+    })) as { id: string };
+    const args = { id: draft.id, idempotency_key: "shared-key", confirm: true };
+    await fixture.db.query(
+      "CREATE TRIGGER reject_publish BEFORE UPDATE OF status ON posts BEGIN SELECT RAISE(ABORT,'test rollback'); END",
+    );
+    await expect(
+      callMcpTool(context, "blog.publish_post", args),
+    ).rejects.toThrow("Unable to confirm");
+    expect(await fixture.db.query("SELECT * FROM mcp_mutations")).toEqual([]);
+    await fixture.db.query("DROP TRIGGER reject_publish");
+    expect(await callMcpTool(context, "blog.publish_post", args)).toMatchObject(
+      { replayed: false },
+    );
+    context.access.clientId = "another-client";
+    expect(await callMcpTool(context, "blog.publish_post", args)).toMatchObject(
+      { replayed: false },
+    );
+    expect(
+      await fixture.db.query("SELECT count(*) AS n FROM mcp_mutations"),
+    ).toEqual([{ n: 2 }]);
+  });
   it("advertises and enforces caller request IDs and loaded versions", async () => {
     const create = MCP_TOOLS.find(
       (tool) => tool.name === "blog.create_post_draft",

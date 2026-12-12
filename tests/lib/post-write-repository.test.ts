@@ -165,9 +165,12 @@ describe("post write request identity", () => {
 
   it("includes explicit scheduling, retained versus cleared tags, and expected version in the hash", async () => {
     const { posts, rpc } = repository();
-    await posts.create({ ...input, status: "scheduled" }, { requestId });
     await posts.create(
-      { ...input, status: "scheduled", publishedAt: "2027-01-01T00:00:00Z" },
+      { ...input, status: "scheduled", publishedAt: "2099-01-01T00:00:00Z" },
+      { requestId },
+    );
+    await posts.create(
+      { ...input, status: "scheduled", publishedAt: "2099-02-01T00:00:00Z" },
       { requestId },
     );
     expect(rpc.mock.calls[0][1].request_hash).not.toBe(

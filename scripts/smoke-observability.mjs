@@ -2,7 +2,8 @@
 // removes its temporary SQLite installation; never uses a connected database.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -172,6 +173,43 @@ try {
   });
   assert.equal(heartbeat.status, 200);
   assert.equal((await heartbeat.json()).data.published, 0);
+  // Validate an actual transition, including anonymous visibility and retry,
+  // using only the disposable database created by this smoke test.
+  const due = randomUUID();
+  const future = randomUUID();
+  const fixture = new DatabaseSync(join(directory, "quietpress.sqlite"));
+  try {
+    const insert = fixture.prepare(
+      "INSERT INTO posts(id,title,slug,content_markdown,status,published_at) VALUES(?,?,?,'Body','scheduled',?)",
+    );
+    insert.run(due, "Ready", due, "2020-01-01T00:00:00.000Z");
+    insert.run(future, "Later", future, "2099-01-01T00:00:00.000Z");
+    const feed = async () => {
+      const response = await fetch(origin + "/rss.xml");
+      assert.equal(response.status, 200);
+      return response.text();
+    };
+    const before = await feed();
+    assert(!before.includes(due) && !before.includes(future));
+    for (const expected of [1, 0]) {
+      const response = await fetch(origin + "/api/cron/publish-scheduled", {
+        headers: { authorization: `Bearer ${cronSecret}` },
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).data.published, expected);
+    }
+    const after = await feed();
+    assert(
+      after.includes(due) && !after.includes(future),
+      "The feed must show exactly the due post",
+    );
+    assert.equal(
+      fixture.prepare("SELECT status FROM posts WHERE id=?").get(future).status,
+      "scheduled",
+    );
+  } finally {
+    fixture.close();
+  }
   const rejected = await fetch(origin + "/api/cron/publish-scheduled", {
     headers: { "x-request-id": "invalid/request id" },
   });
@@ -234,7 +272,7 @@ try {
       "Request logs included fixture credentials, a filesystem path or an untrusted request ID",
     );
   console.log(
-    "Production observability smoke passed: info/warn, zero-publication heartbeat, request IDs, database and storage metrics.",
+    "Production observability smoke passed: info/warn, scheduled publication and retry, RSS visibility, request IDs, database and storage metrics.",
   );
 } finally {
   await cleanup();

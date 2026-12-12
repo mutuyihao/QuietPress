@@ -1,8 +1,14 @@
 import { z } from "zod";
+import { getDefaultSiteUrl } from "@/lib/env";
+import {
+  isSupportedCover,
+  unsupportedCoverMessage,
+} from "@/lib/storage/media-url";
+import { mcpSettingsPatch } from "./mutation-schema";
 import { migrationOperationId } from "@/lib/migration/operation-id";
 import {
   createBlogPostDraft,
-  deleteBlogPost,
+  runConfirmedMutation,
   exportBlogMigrationPackage,
   getBlogAnalyticsSummary,
   getBlogPost,
@@ -15,9 +21,7 @@ import {
   moderateBlogComment,
   previewBlogMigrationPackage,
   searchBlogPosts,
-  setBlogPostStatus,
   updateBlogPost,
-  updateBlogSettings,
   uploadBlogMediaFromUrl,
   type BlogServiceContext,
 } from "@/lib/blog-service";
@@ -26,10 +30,6 @@ import {
   quietPressExportV1Schema,
 } from "@/lib/migration/types";
 import {
-  authorNameStringSchema,
-  imageCompressionQualitySchema,
-  imageDimensionSchema,
-  imageUploadMaxSizeMbSchema,
   optionalHttpUrlSchema,
   postContentMarkdownSchema,
   postExcerptSchema,
@@ -37,8 +37,6 @@ import {
   postSeoTitleSchema,
   postStatusSchema,
   postTitleSchema,
-  siteDescriptionStringSchema,
-  siteNameStringSchema,
   tagNameStringSchema,
   tagSlugStringSchema,
 } from "@/lib/validation";
@@ -121,6 +119,10 @@ const dangerousSchema = z.object({
 });
 
 const optionalUrl = optionalHttpUrlSchema.nullable().optional();
+const optionalCover = optionalUrl.refine(
+  (value) => !value || isSupportedCover(value, getDefaultSiteUrl()),
+  unsupportedCoverMessage,
+);
 
 const searchPostsSchema = z.object({
   query: z.string().max(200).optional(),
@@ -146,7 +148,7 @@ const createDraftSchema = z
     title: postTitleSchema,
     content_markdown: postContentMarkdownSchema,
     excerpt: postExcerptSchema.nullable().optional(),
-    cover_image_url: optionalUrl,
+    cover_image_url: optionalCover,
     seo_title: postSeoTitleSchema.nullable().optional(),
     seo_description: postSeoDescriptionSchema.nullable().optional(),
     canonical_url: optionalUrl,
@@ -173,7 +175,7 @@ const updatePostSchema = z
     title: postTitleSchema.optional(),
     content_markdown: postContentMarkdownSchema.optional(),
     excerpt: postExcerptSchema.nullable().optional(),
-    cover_image_url: optionalUrl,
+    cover_image_url: optionalCover,
     seo_title: postSeoTitleSchema.nullable().optional(),
     seo_description: postSeoDescriptionSchema.nullable().optional(),
     canonical_url: optionalUrl,
@@ -182,9 +184,12 @@ const updatePostSchema = z
   })
   .strict();
 
-const postIdDangerousSchema = dangerousSchema.extend({
-  id: z.string().uuid(),
-});
+const postIdDangerousSchema = dangerousSchema
+  .extend({
+    id: z.string().uuid(),
+    expected_version: z.string().uuid().optional(),
+  })
+  .strict();
 
 const manageTagsSchema = z.discriminatedUnion("action", [
   z.object({
@@ -227,21 +232,13 @@ const uploadMediaSchema = z.object({
   folder: z.string().min(1).max(80).optional(),
 });
 
-const updateSettingsSchema = dangerousSchema.extend({
-  site_name: siteNameStringSchema.optional(),
-  site_description: siteDescriptionStringSchema.optional(),
-  base_url: optionalUrl,
-  author_name: authorNameStringSchema.optional(),
-  default_og_image_url: optionalUrl,
-  comments_enabled: z.boolean().optional(),
-  image_upload_max_size_mb: imageUploadMaxSizeMbSchema.optional(),
-  image_compression_enabled: z.boolean().optional(),
-  image_compression_quality: imageCompressionQualitySchema.optional(),
-  image_max_width: imageDimensionSchema.optional(),
-  image_max_height: imageDimensionSchema.optional(),
-  about_content: z.string().optional(),
-  social_links: z.record(z.string()).optional(),
-});
+const updateSettingsSchema = dangerousSchema
+  .extend(mcpSettingsPatch.shape)
+  .strict()
+  .refine(
+    (value) => Object.keys(value).length > 2,
+    "Provide at least one setting.",
+  );
 
 const previewImportSchema = z.object({
   package: quietPressExportV1Schema,
@@ -273,6 +270,52 @@ const booleanProp = (description: string) => ({ type: "boolean", description });
 
 function parseWith<T>(parser: z.ZodType<T>) {
   return (value: unknown) => parser.parse(value ?? {});
+}
+
+function postOperation(
+  action: "publish_post" | "archive_post" | "delete_post",
+): McpToolDefinition {
+  const verb =
+    action === "publish_post"
+      ? "Publish"
+      : action === "archive_post"
+        ? "Archive"
+        : "Delete";
+  return {
+    name: "blog." + action,
+    description:
+      verb +
+      " a post. Send expected_version from blog.get_post to prevent acting on newer edits. Returns a compact receipt. Reuse the same key and arguments on retry. A replay describes the original result, not the current post.",
+    scopes: [action === "delete_post" ? "posts:delete" : "posts:publish"],
+    inputSchema: schema(
+      {
+        id: stringProp("Post UUID."),
+        expected_version: {
+          type: "string",
+          format: "uuid",
+          description:
+            "Content version reviewed before confirming. Optional for older clients.",
+        },
+        confirm: booleanProp("Must be true."),
+        idempotency_key: stringProp(
+          "Persist and reuse this key (8–120 characters) only for identical retries.",
+        ),
+      },
+      ["id", "confirm", "idempotency_key"],
+    ),
+    parse: parseWith(postIdDangerousSchema),
+    handler: (context, args) => {
+      const { id, expected_version, idempotency_key } = args as z.infer<
+        typeof postIdDangerousSchema
+      >;
+      return runConfirmedMutation(
+        context.blog,
+        context.access.clientId,
+        idempotency_key,
+        { action, id, expected_version },
+      );
+    },
+  };
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
@@ -325,7 +368,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         title: stringProp("Post title."),
         content_markdown: stringProp("Post body in Markdown."),
         excerpt: stringProp("Optional excerpt."),
-        cover_image_url: stringProp("Optional HTTP(S) cover image URL."),
+        cover_image_url: stringProp(
+          "Optional cover URL from local media, Supabase or the configured storage origin.",
+        ),
         seo_title: stringProp("Optional SEO title."),
         seo_description: stringProp("Optional SEO description."),
         canonical_url: stringProp("Optional HTTP(S) canonical URL."),
@@ -366,7 +411,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         title: stringProp("New post title."),
         content_markdown: stringProp("New Markdown body."),
         excerpt: stringProp("New excerpt."),
-        cover_image_url: stringProp("New cover image URL."),
+        cover_image_url: stringProp(
+          "New cover URL from local media, Supabase or the configured storage origin.",
+        ),
         seo_title: stringProp("New SEO title."),
         seo_description: stringProp("New SEO description."),
         canonical_url: stringProp("New canonical URL."),
@@ -379,71 +426,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     handler: (context, args) =>
       updateBlogPost(context.blog, args as z.infer<typeof updatePostSchema>),
   },
-  {
-    name: "blog.publish_post",
-    description: "Publish a post. Requires confirmation and idempotency key.",
-    scopes: ["posts:publish"],
-    inputSchema: schema(
-      {
-        id: stringProp("Post UUID."),
-        confirm: booleanProp("Must be true."),
-        idempotency_key: stringProp(
-          "Caller-provided unique key for this unsafe action.",
-        ),
-      },
-      ["id", "confirm", "idempotency_key"],
-    ),
-    parse: parseWith(postIdDangerousSchema),
-    handler: (context, args) =>
-      setBlogPostStatus(
-        context.blog,
-        (args as z.infer<typeof postIdDangerousSchema>).id,
-        "published",
-      ),
-  },
-  {
-    name: "blog.archive_post",
-    description: "Archive a post. Requires confirmation and idempotency key.",
-    scopes: ["posts:publish"],
-    inputSchema: schema(
-      {
-        id: stringProp("Post UUID."),
-        confirm: booleanProp("Must be true."),
-        idempotency_key: stringProp(
-          "Caller-provided unique key for this unsafe action.",
-        ),
-      },
-      ["id", "confirm", "idempotency_key"],
-    ),
-    parse: parseWith(postIdDangerousSchema),
-    handler: (context, args) =>
-      setBlogPostStatus(
-        context.blog,
-        (args as z.infer<typeof postIdDangerousSchema>).id,
-        "archived",
-      ),
-  },
-  {
-    name: "blog.delete_post",
-    description: "Delete a post. Requires confirmation and idempotency key.",
-    scopes: ["posts:delete"],
-    inputSchema: schema(
-      {
-        id: stringProp("Post UUID."),
-        confirm: booleanProp("Must be true."),
-        idempotency_key: stringProp(
-          "Caller-provided unique key for this unsafe action.",
-        ),
-      },
-      ["id", "confirm", "idempotency_key"],
-    ),
-    parse: parseWith(postIdDangerousSchema),
-    handler: (context, args) =>
-      deleteBlogPost(
-        context.blog,
-        (args as z.infer<typeof postIdDangerousSchema>).id,
-      ),
-  },
+  postOperation("publish_post"),
+  postOperation("archive_post"),
+  postOperation("delete_post"),
   {
     name: "blog.list_tags",
     description: "List all tags.",
@@ -467,8 +452,17 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       ["action"],
     ),
     parse: parseWith(manageTagsSchema),
-    handler: (context, args) =>
-      manageBlogTag(context.blog, args as z.infer<typeof manageTagsSchema>),
+    handler: (context, args) => {
+      const parsed = args as z.infer<typeof manageTagsSchema>;
+      if (parsed.action === "delete")
+        return runConfirmedMutation(
+          context.blog,
+          context.access.clientId,
+          parsed.idempotency_key,
+          { action: "delete_tag", id: parsed.id },
+        );
+      return manageBlogTag(context.blog, parsed);
+    },
   },
   {
     name: "blog.list_comments",
@@ -499,11 +493,17 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       ["action", "id"],
     ),
     parse: parseWith(moderateCommentSchema),
-    handler: (context, args) =>
-      moderateBlogComment(
-        context.blog,
-        args as z.infer<typeof moderateCommentSchema>,
-      ),
+    handler: (context, args) => {
+      const parsed = args as z.infer<typeof moderateCommentSchema>;
+      if (parsed.action === "delete")
+        return runConfirmedMutation(
+          context.blog,
+          context.access.clientId,
+          parsed.idempotency_key,
+          { action: "delete_comment", id: parsed.id },
+        );
+      return moderateBlogComment(context.blog, parsed);
+    },
   },
   {
     name: "blog.upload_media_from_url",
@@ -543,7 +543,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "blog.update_site_settings",
     description:
-      "Update allowlisted public site settings. Does not expose storage secrets.",
+      "Update allowlisted public site settings. Returns only the fields submitted, plus id and replayed. Reuse the original key and arguments after a lost response.",
     scopes: ["settings:write"],
     inputSchema: schema(
       {
@@ -574,22 +574,14 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     ),
     parse: parseWith(updateSettingsSchema),
     handler: (context, args) => {
-      const parsed = args as z.infer<typeof updateSettingsSchema>;
-      return updateBlogSettings(context.blog, {
-        site_name: parsed.site_name,
-        site_description: parsed.site_description,
-        base_url: parsed.base_url,
-        author_name: parsed.author_name,
-        default_og_image_url: parsed.default_og_image_url,
-        comments_enabled: parsed.comments_enabled,
-        image_upload_max_size_mb: parsed.image_upload_max_size_mb,
-        image_compression_enabled: parsed.image_compression_enabled,
-        image_compression_quality: parsed.image_compression_quality,
-        image_max_width: parsed.image_max_width,
-        image_max_height: parsed.image_max_height,
-        about_content: parsed.about_content,
-        social_links: parsed.social_links,
-      });
+      const { idempotency_key } = args as z.infer<typeof updateSettingsSchema>;
+      const patch = mcpSettingsPatch.strip().parse(args);
+      return runConfirmedMutation(
+        context.blog,
+        context.access.clientId,
+        idempotency_key,
+        { action: "update_site_settings", patch },
+      );
     },
   },
   {

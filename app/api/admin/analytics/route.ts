@@ -8,6 +8,15 @@ import {
 } from "@/lib/api-response";
 import { enforceAdminRateLimit } from "@/lib/admin-rate-limit";
 
+import { z } from "zod";
+
+const dailyRows = z.array(
+  z.object({
+    view_date: z.string().date(),
+    count: z.number().int().nonnegative().safe(),
+  }),
+);
+
 const DEFAULT_ANALYTICS_DAYS = 30;
 const MIN_ANALYTICS_DAYS = 1;
 const MAX_ANALYTICS_DAYS = 365;
@@ -52,12 +61,16 @@ export const GET = withApiRoute(
       );
     }
 
-    const endDate = new Date();
-    const startDate = new Date();
-    startDate.setDate(startDate.getDate() - days);
-
-    const startStr = startDate.toISOString().split("T")[0];
-    const endStr = endDate.toISOString().split("T")[0];
+    // The SQL adapters bucket events by UTC calendar date. Both bounds
+    // are inclusive, and the browser must see the very same dates.
+    const today = new Date();
+    const dates = Array.from({ length: days }, (_, index) => {
+      const day = new Date(today);
+      day.setUTCDate(today.getUTCDate() - (days - 1 - index));
+      return day.toISOString().slice(0, 10);
+    });
+    const startStr = dates[0];
+    const endStr = dates[days - 1];
 
     try {
       const supabase = session.supabase;
@@ -84,14 +97,24 @@ export const GET = withApiRoute(
         return apiInternalError("ANALYTICS_LOAD_FAILED", error);
       }
 
-      const { data: topPosts } = await supabase.rpc("get_top_posts_daily", {
-        start_date: startStr,
-        end_date: endStr,
-        limit_count: 10,
-      });
+      const { data: topPosts, error: topError } = await supabase.rpc(
+        "get_top_posts_daily",
+        {
+          start_date: startStr,
+          end_date: endStr,
+          limit_count: 10,
+        },
+      );
 
+      if (topError) return apiInternalError("ANALYTICS_LOAD_FAILED", topError);
+      const counts = new Map(
+        dailyRows.parse(dailyViews).map((row) => [row.view_date, row.count]),
+      );
       return apiOk({
-        dailyViews: dailyViews || [],
+        dailyViews: dates.map((view_date) => ({
+          view_date,
+          count: counts.get(view_date) ?? 0,
+        })),
         topPosts: topPosts || [],
       });
     } catch (err: unknown) {

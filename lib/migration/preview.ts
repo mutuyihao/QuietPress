@@ -9,10 +9,11 @@ import { isSafeRemoteMediaUrl } from "@/lib/migration/utils";
 // number of returned rows, including long percent-encoded Chinese slugs.
 async function lookupSlugs(
   db: DataClient,
-  table: "posts" | "tags",
+  table: "posts" | "tags" | "post_slug_redirects",
   slugs: string[],
 ) {
-  const label = table === "posts" ? "title" : "name";
+  const label =
+    table === "posts" ? "title" : table === "tags" ? "name" : "post_id";
   const result = new Map<string, string>();
   let group: string[] = [],
     bytes = 0;
@@ -49,17 +50,19 @@ export async function createMigrationPreview(
     new Set(migrationPackage.tags.map((tag) => tag.slug)),
   );
 
-  const [existingPosts, existingTags] = await Promise.all([
+  const [existingPosts, existingTags, redirects] = await Promise.all([
     lookupSlugs(supabase, "posts", postSlugs),
     lookupSlugs(supabase, "tags", tagSlugs),
+    lookupSlugs(supabase, "post_slug_redirects", postSlugs),
   ]);
 
   const postConflicts = migrationPackage.posts
-    .filter((post) => existingPosts.has(post.slug))
+    .filter((post) => existingPosts.has(post.slug) || redirects.has(post.slug))
     .map((post) => ({
       slug: post.slug,
       importedTitle: post.title,
-      existingTitle: existingPosts.get(post.slug) || "",
+      existingTitle: existingPosts.get(post.slug) || "历史文章链接",
+      ...(!existingPosts.has(post.slug) && { redirect: true }),
     }));
 
   const tagConflicts = migrationPackage.tags

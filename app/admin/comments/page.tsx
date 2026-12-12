@@ -1,5 +1,6 @@
 "use client";
 
+import { commentText } from "@/lib/comment-text";
 import { useEffect, useReducer, useState, useTransition } from "react";
 import Link from "next/link";
 import { toast } from "@/components/ui/lazy-toast";
@@ -227,8 +228,8 @@ export default function AdminCommentsPage() {
                   <span className="wrap-anywhere">{comment.posts.title}</span>
                 </Link>
               </div>
-              <p className="wrap-anywhere text-[14px] text-muted-foreground leading-relaxed sm:col-span-2">
-                {comment.content}
+              <p className="whitespace-pre-wrap wrap-anywhere text-[14px] text-muted-foreground leading-relaxed sm:col-span-2">
+                {commentText(comment.content)}
               </p>
               <div className="flex flex-wrap items-center gap-2 sm:col-start-2 sm:row-start-1 sm:self-start">
                 {activeTab !== "approved" && (

@@ -39,6 +39,7 @@ function post(id: string, title: string): PostSummary {
     slug: id,
     excerpt: null,
     status: "draft",
+    content_version: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     reading_time_minutes: 1,
     views_count: 0,
     published_at: null,
@@ -75,8 +76,8 @@ function linkUrl(name: RegExp | string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.update.mockResolvedValue({ success: true, count: 1 });
-  mocks.remove.mockResolvedValue({ success: true, count: 1 });
+  mocks.update.mockResolvedValue({ success: true, count: 1, skipped: [] });
+  mocks.remove.mockResolvedValue({ success: true, count: 1, skipped: [] });
 });
 afterEach(cleanup);
 
@@ -146,10 +147,35 @@ describe("server-filtered admin articles", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "批量发布" }));
     });
-    expect(mocks.update).toHaveBeenCalledWith([second.id], "published");
+    expect(mocks.update).toHaveBeenCalledWith(
+      [{ id: second.id, expectedVersion: second.content_version }],
+      "published",
+    );
     expect(mocks.refresh).toHaveBeenCalledOnce();
   });
 
+  it("clears a superseded selection and explains the specific conflict on submit", async () => {
+    const view = render(list());
+    fireEvent.click(screen.getByRole("button", { name: "全选文章" }));
+    view.rerender(
+      list({
+        posts: [
+          { ...first, content_version: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+        ],
+      }),
+    );
+    expect(screen.queryByText("已选 1 篇")).toBeNull();
+    mocks.update.mockResolvedValueOnce({
+      success: true,
+      count: 0,
+      skipped: [{ id: first.id, outcome: "conflict" }],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "全选文章" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量发布" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(first.title);
+    expect(alert.textContent).toContain("内容已变化");
+  });
   it("restores an optimistically removed row when a status change fails", async () => {
     let finish!: (result: { success: false; error: string }) => void;
     mocks.update.mockReturnValue(

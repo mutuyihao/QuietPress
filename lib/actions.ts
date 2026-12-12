@@ -1,5 +1,10 @@
 "use server";
 
+import { getDefaultSiteUrl } from "@/lib/env";
+import {
+  isSupportedCover,
+  unsupportedCoverMessage,
+} from "@/lib/storage/media-url";
 import { cookies, headers } from "next/headers";
 import { createClient as createSupabaseSessionClient } from "@/lib/supabase/server";
 import { getInstallationConfig } from "@/lib/install/config";
@@ -38,10 +43,16 @@ import type { PostStatus, PostWithTags } from "@/lib/types";
 import { logger } from "@/lib/logger";
 import { z } from "zod";
 import { PostWriteError } from "@/lib/post-write";
+import {
+  selectedPostsSchema,
+  type SelectedPost,
+  type PostOperation,
+  type PostMutation,
+} from "@/lib/db/selected-posts";
 
 type ActionResult<T extends object = Record<string, never>> =
   | ({ success: true } & T)
-  | { success: false; error: string; code?: string };
+  | { success: false; error: string; code?: string; invalidTagIds?: string[] };
 type ActionFailure = Extract<ActionResult, { success: false }>;
 
 async function getAdminRepos() {
@@ -70,7 +81,12 @@ async function runAction<T extends object>(
     return await operation();
   } catch (error) {
     if (error instanceof PostWriteError) {
-      return { success: false, error: error.message, code: error.code };
+      return {
+        success: false,
+        error: error.message,
+        code: error.code,
+        ...(error.invalidTagIds ? { invalidTagIds: error.invalidTagIds } : {}),
+      };
     }
     logger.error("server action failed", {
       actionMessage: fallback,
@@ -95,6 +111,20 @@ async function auditAdminAction(
     entityId,
     metadata,
   });
+}
+
+function editorPublicationTime(status: PostStatus | undefined, form: FormData) {
+  const input = form.get("published_at");
+  if (status === "scheduled") {
+    const parsed = z.string().datetime({ offset: true }).safeParse(input);
+    if (!parsed.success || !Number.isFinite(Date.parse(parsed.data)))
+      throw new PostWriteError("INVALID_SCHEDULE");
+    return new Date(parsed.data).toISOString();
+  }
+  if (input === "" && (status === "draft" || status === "archived"))
+    return null;
+  if (input !== null) throw new PostWriteError("INVALID_SCHEDULE");
+  return undefined;
 }
 
 export async function createPost(formData: FormData) {
@@ -136,10 +166,16 @@ export async function createPost(formData: FormData) {
       noindex,
       tags: tagIds,
     } = parsed.data;
+    if (
+      cover_image_url &&
+      !isSupportedCover(cover_image_url, getDefaultSiteUrl())
+    )
+      return validationError([{ message: unsupportedCoverMessage }]);
     const slug = await getUniquePostSlug(repos.posts, title ?? "");
     const reading_time_minutes = calculateReadingTime(content_markdown);
+    const scheduledAt = editorPublicationTime(status, formData);
     const published_at =
-      status === "published" ? new Date().toISOString() : null;
+      status === "published" ? new Date().toISOString() : (scheduledAt ?? null);
 
     const saved = await repos.posts.create(
       {
@@ -228,6 +264,12 @@ export async function updatePost(postId: string, formData: FormData) {
       tags: tagIds,
     } = parsed.data;
     const existingPost = await repos.posts.getById(postId);
+    if (
+      cover_image_url &&
+      cover_image_url !== existingPost?.cover_image_url &&
+      !isSupportedCover(cover_image_url, getDefaultSiteUrl())
+    )
+      return validationError([{ message: unsupportedCoverMessage }]);
     const slug = await getUniquePostSlug(repos.posts, title, postId);
     const previousSlug = existingPost?.slug;
     const slugChanged = previousSlug !== undefined && slug !== previousSlug;
@@ -247,6 +289,7 @@ export async function updatePost(postId: string, formData: FormData) {
         canonicalUrl: canonical_url || null,
         noindex,
         readingTimeMinutes: reading_time_minutes,
+        publishedAt: editorPublicationTime(status, formData),
       },
       userId,
       tagIds ?? [],
@@ -295,16 +338,28 @@ export async function readPostForConflict(postId: string) {
   }, "无法获取最新文章，请保留本地草稿后重试。");
 }
 
-export async function deletePost(postId: string) {
-  return runAction(async () => {
+export async function deletePost(postId: string, expectedVersion: string) {
+  return runAction<object>(async () => {
     const { supabase, repos, userId } = await getAdminRepos();
-    const { slug } = await repos.posts.delete(postId);
+    const targets = selectedPostsSchema.safeParse([
+      { id: postId, expectedVersion },
+    ]);
+    if (!targets.success)
+      return {
+        success: false,
+        code: "INVALID_REQUEST",
+        error: "缺少文章版本，请重新打开文章。",
+      };
+    const [result] = await repos.posts.mutateSelected(targets.data, "delete");
+    if (result.outcome !== "changed")
+      throw new PostWriteError(
+        result.outcome === "missing" ? "POST_NOT_FOUND" : "POST_CONFLICT",
+      );
 
     await auditAdminAction(supabase, userId, "delete", "post", postId, {
-      slug,
+      slug: result.slug,
     });
-    if (slug) revalidatePostVisibility([slug]);
-
+    revalidatePostVisibility([result.slug]);
     return { success: true };
   }, "删除文章失败");
 }
@@ -564,42 +619,57 @@ export async function updateAdminPassword(formData: FormData) {
   }, "更新管理员密码失败");
 }
 
-export async function batchUpdatePosts(postIds: string[], status: PostStatus) {
-  return runAction(async () => {
+async function applySelectedPosts(
+  targets: SelectedPost[],
+  operation: PostOperation,
+) {
+  return runAction<{
+    count: number;
+    skipped: Extract<PostMutation, { outcome: "conflict" | "missing" }>[];
+  }>(async () => {
     const { supabase, repos, userId } = await getAdminRepos();
-    if (postIds.length === 0) return { success: true, count: 0 };
+    const parsed = selectedPostsSchema.safeParse(targets);
+    if (!parsed.success)
+      return {
+        success: false,
+        code: "INVALID_REQUEST",
+        error: "文章版本或操作无效，请刷新列表后重新选择。",
+      };
 
-    const changed = await repos.posts.updateStatus(postIds, status);
-    await auditAdminAction(
-      supabase,
-      userId,
-      "batch_update_status",
-      "post",
-      null,
-      {
-        postIds: changed.map((post) => post.id),
-        status,
-        count: changed.length,
-      },
+    const results = await repos.posts.mutateSelected(parsed.data, operation);
+    const changed = results.filter((post) => post.outcome === "changed");
+    const skipped = results.filter(
+      (post) => post.outcome === "missing" || post.outcome === "conflict",
     );
-    revalidatePostVisibility(changed.map((post) => post.slug));
-
-    return { success: true, count: changed.length };
-  }, "批量更新文章失败");
+    if (results.length) {
+      await auditAdminAction(
+        supabase,
+        userId,
+        operation === "delete" ? "batch_delete" : "batch_update_status",
+        "post",
+        null,
+        {
+          postIds: changed.map((post) => post.id),
+          ...(operation === "delete" ? {} : { status: operation }),
+          count: changed.length,
+          skipped,
+        },
+      );
+      revalidatePostVisibility(changed.map((post) => post.slug));
+    }
+    return { success: true, count: changed.length, skipped };
+  }, "批量操作失败");
 }
 
-export async function batchDeletePosts(postIds: string[]) {
-  return runAction(async () => {
-    const { supabase, repos, userId } = await getAdminRepos();
-    if (postIds.length === 0) return { success: true, count: 0 };
+export async function batchUpdatePosts(
+  targets: SelectedPost[],
+  status: "published" | "archived",
+) {
+  if (status !== "published" && status !== "archived")
+    return { success: false as const, error: "无效的文章状态。" };
+  return applySelectedPosts(targets, status);
+}
 
-    const changed = await repos.posts.deleteBatch(postIds);
-    await auditAdminAction(supabase, userId, "batch_delete", "post", null, {
-      postIds: changed.map((post) => post.id),
-      count: changed.length,
-    });
-    revalidatePostVisibility(changed.map((post) => post.slug));
-
-    return { success: true, count: changed.length };
-  }, "批量删除文章失败");
+export async function batchDeletePosts(targets: SelectedPost[]) {
+  return applySelectedPosts(targets, "delete");
 }

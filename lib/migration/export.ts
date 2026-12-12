@@ -60,6 +60,19 @@ export async function createQuietPressExport(
     });
   }
 
+  for (const url of parseMarkdownImageUrls(settings.about_content)) {
+    addMediaItem(mediaByUrl, {
+      url,
+      source: "post_content",
+      post_slug: null,
+      path: null,
+      name: null,
+      size: null,
+      content_type: null,
+      last_modified: null,
+    });
+  }
+
   for (const post of posts) {
     if (post.cover_image_url) {
       addMediaItem(mediaByUrl, {

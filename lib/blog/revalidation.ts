@@ -22,9 +22,9 @@ export function revalidateAllContent() {
   revalidatePath("/rss.xml");
   revalidatePath("/sitemap.xml");
   revalidatePath("/robots.txt");
-  revalidateTag("posts", "max");
-  revalidateTag("tags", "max");
-  revalidateTag("settings", "max");
+  revalidateTag("posts", { expire: 0 });
+  revalidateTag("tags", { expire: 0 });
+  revalidateTag("settings", { expire: 0 });
   revalidateTag(POST_VISIBILITY_CACHE_TAG, { expire: 0 });
 }
 
@@ -53,6 +53,8 @@ function invalidatePosts(
   revalidatePath("/rss.xml");
   revalidatePath("/sitemap.xml");
   revalidateTag("posts", profile);
+  // An edited article may opt out of indexing while remaining published.
+  revalidateTag("sitemap-posts", { expire: 0 });
 
   const uniqueSlugs = Array.from(
     new Set(slugs.filter((slug): slug is string => Boolean(slug))),
@@ -71,8 +73,16 @@ export function revalidateTagContent(
 ) {
   revalidatePath("/admin/tags");
   revalidatePath("/tags");
-  revalidateTag("tags", "max");
-  revalidateTag("posts", "max");
+  // Detail pages embed tag names and hrefs. A taxonomy edit must
+  // refresh both old and new addresses on the very next read.
+  const renamedOrDeleted = slugs.some(Boolean);
+  const profile = renamedOrDeleted ? { expire: 0 } : "max";
+  revalidateTag("tags", profile);
+  revalidateTag("posts", profile);
+  if (renamedOrDeleted) {
+    revalidateTag("tag-metadata", { expire: 0 });
+    revalidatePath("/tags/[slug]", "page");
+  }
 
   for (const slug of slugs) {
     if (slug) revalidatePath(tagPath(slug));
@@ -93,5 +103,5 @@ export function revalidateSettingsContent() {
   revalidatePath("/sitemap.xml");
   revalidatePath("/robots.txt");
   revalidatePath("/admin/settings");
-  revalidateTag("settings", "max");
+  revalidateTag("settings", { expire: 0 });
 }

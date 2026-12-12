@@ -7,6 +7,11 @@ import {
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 export const MAX_BACKUP_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_BACKUP_ROWS = 50_000;
+export function backupFileName(omitViewEvents: boolean) {
+  return omitViewEvents
+    ? "quietpress-backup-v2-no-view-events.json"
+    : "quietpress-backup-v2.json";
+}
 const id = z.string().uuid();
 const text = z.string().nullable();
 const boolean = z
@@ -87,8 +92,16 @@ export const backupDataSchema = z
       }),
     ),
     view_events: rows(z.object({ post_id: id, viewed_at: date })),
+    // Inside the hashed payload. Absence preserves the original v2 checksum.
+    view_events_omitted: z.literal(true).optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.view_events_omitted && data.view_events.length)
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["view_events"],
+        message: "已标记省略逐次阅读记录的备份不能包含阅读明细。",
+      });
     const fail = () =>
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -146,6 +159,9 @@ export const backupDataSchema = z
 export type BackupData = z.infer<typeof backupDataSchema>;
 export const backupFileSchema = z.object({
   url: z.string().min(1),
+  // One local object can be referenced by several relative/absolute URLs.
+  // Older v2 files store one record per URL and have no aliases.
+  aliases: z.array(z.string().min(1)).max(MAX_BACKUP_ROWS).optional(),
   name: z.string(),
   content_type: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -171,3 +187,12 @@ export const BACKUP_TABLES = [
   "newsletter_subscribers",
   "view_events",
 ] as const;
+
+/** Both SQL adapters and Supabase return at most limit + 1 rows per table. */
+export function oversizedBackupTable(snapshot: unknown) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  return BACKUP_TABLES.find((table) => {
+    const rows = (snapshot as Record<string, unknown>)[table];
+    return Array.isArray(rows) && rows.length > MAX_BACKUP_ROWS;
+  });
+}

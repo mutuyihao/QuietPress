@@ -66,8 +66,8 @@ const getSitemapEntriesCached = unstable_cache(
     const { posts } = await getPublicRepos();
     return posts.listSitemap();
   },
-  ["sitemap-post-entries", "v1"],
-  { tags: ["posts"], revalidate: POSTS_REVALIDATE_SECONDS },
+  ["sitemap-post-entries", "indexable-v2"],
+  { tags: ["posts", "sitemap-posts"], revalidate: POSTS_REVALIDATE_SECONDS },
 );
 
 export const getSitemapEntries = cache(() =>
@@ -96,9 +96,9 @@ export const getPostBySlug = cache((slug: string) =>
       const { posts } = await getPublicRepos();
       return posts.getBySlug(slug);
     },
-    ["published-post-by-slug", "canonical-tags-v2", slug],
+    ["published-post-by-slug", "canonical-tags-v3", slug],
     {
-      tags: [getPostCacheTag(slug), POST_VISIBILITY_CACHE_TAG],
+      tags: [getPostCacheTag(slug), POST_VISIBILITY_CACHE_TAG, "tag-metadata"],
       revalidate: POSTS_REVALIDATE_SECONDS,
     },
   )(),

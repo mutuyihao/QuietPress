@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createMediaUrlRemapper,
   detectImageMime,
   isSafeRemoteMediaUrl,
   mapWithConcurrency,
@@ -9,6 +10,69 @@ import {
 } from "@/lib/migration/utils";
 
 describe("migration utilities", () => {
+  it("edits only image source spans and preserves code, unrelated links, spacing and CRLF", () => {
+    const path = "/media/img.png";
+    const to = "https://target.example/restored.png";
+    const remap = createMediaUrlRemapper(new Map([[path, to]]));
+    const untouched = [
+      "plain " + path + " [link](" + path + ".bak)",
+      "`![inline](" + path + ")`",
+      "<!-- <img src=" + path + "> -->",
+      "~~~md\r\n![](" + path + ")\r\n<img src=" + path + ">\r\n~~~",
+    ].join("\r\n\r\n");
+    const images = (source: string) =>
+      [
+        "> ![nested [text]](<" + source + '> "image title")',
+        "<IMG class='example' SRC = '" + source + "' alt='" + path + "'>",
+        untouched,
+      ].join("\r\n\r\n");
+    expect(remap(images(path))).toBe(images(to));
+  });
+
+  it("splits shared definitions and rewrites escaped, collapsed and shortcut image references", () => {
+    const path = "/media/img.png";
+    const to = "https://target.example/restored.png";
+    const remap = createMediaUrlRemapper(new Map([[path, to]]));
+    const original = [
+      "![cap][shared] [ordinary][SHARED]",
+      "![short] ![short][]",
+      "",
+      '[shared]: /media/img.png "title"',
+      "[short]: /media/img\\.png",
+    ];
+    expect(remap(original.join("\n"))).toBe(
+      [
+        "![cap](<" + to + '> "title") [ordinary][SHARED]',
+        original[1],
+        "",
+        original[3],
+        "[short]: " + to,
+      ].join("\n"),
+    );
+  });
+
+  it("changes the about page image, but leaves plain URL prefixes and covers alone", () => {
+    const original = "https://source.example/media.png";
+    const target = "https://target.example/media.png";
+    const source = {
+      settings: {
+        about_content: "![about](" + original + ")",
+        default_og_image_url: original,
+      },
+      posts: [
+        { content_markdown: original, cover_image_url: original + ".bak" },
+      ],
+      media: [],
+    };
+    const result = remapPackageMediaUrls(source as never, {
+      [original]: target,
+    });
+    expect(result.settings).toEqual({
+      about_content: "![about](" + target + ")",
+      default_og_image_url: target,
+    });
+    expect(result.posts).toEqual(source.posts);
+  });
   it("exposes relative sources for self-contained backups while URL-only callers keep their existing contract", () => {
     const markdown = [
       "![Local](/media/posts/local.png)",

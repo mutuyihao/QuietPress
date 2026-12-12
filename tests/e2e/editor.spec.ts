@@ -161,3 +161,49 @@ test("typing during creation survives a reload without creating a second article
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByRole("row").filter({ hasText: title })).toHaveCount(1);
 });
+
+test.describe("scheduled publication", () => {
+  test.use({ timezoneId: "Asia/Shanghai" });
+  test("schedule, recover a reschedule and cancel without publishing", async ({
+    page,
+  }) => {
+    page.on("dialog", (dialog) => dialog.accept());
+    const title = "schedule-" + randomUUID();
+    const status = page.getByLabel("状态", { exact: true });
+    const date = page.getByLabel("计划发布时间", { exact: true });
+    const row = page.getByRole("row").filter({ hasText: title });
+    const edit = row.getByRole("link", { name: "编辑", exact: true });
+    const update = page.getByRole("button", { name: "更新", exact: true });
+    await signIn(page);
+    await page.getByLabel("标题", { exact: true }).fill(title);
+    await body(page).fill("定时发布正文");
+    await status.selectOption("scheduled");
+    await date.fill("2099-04-16T20:15");
+    await expect(page.getByText(/本地时区 Asia\/Shanghai/)).toBeVisible();
+    await expect(
+      page.getByText("2099-04-16 12:15 UTC", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "创建", exact: true }).click();
+    await expect(row).toContainText("已计划");
+    const reader = await page.context().newPage();
+    await reader.goto("/posts/" + title);
+    await expect(
+      reader.getByRole("heading", { name: "页面没有找到", exact: true }),
+    ).toBeVisible();
+    await reader.close();
+    await edit.click();
+    await expect(date).toHaveValue("2099-04-16T20:15");
+    await date.fill("2099-05-03T09:00");
+    await page.reload();
+    await page.getByRole("button", { name: "恢复本地草稿" }).click();
+    await expect(date).toHaveValue("2099-05-03T09:00");
+    await update.click();
+    await expect(row).toContainText("已计划");
+    await edit.click();
+    await expect(date).toHaveValue("2099-05-03T09:00");
+    await page.getByRole("button", { name: "取消计划，改为草稿" }).click();
+    await expect(status).toHaveValue("draft");
+    await update.click();
+    await expect(row).toContainText("草稿");
+  });
+});

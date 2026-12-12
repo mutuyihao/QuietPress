@@ -1,4 +1,9 @@
 import type {
+  SelectedPost,
+  PostOperation,
+  PostMutation,
+} from "./selected-posts";
+import type {
   ArchivePost,
   PostWithTags,
   PostSummary,
@@ -70,6 +75,10 @@ export type SiteSettingsUpdateInput = Partial<Omit<SiteSettings, "id">>;
 export type ChangedPost = { id: string; slug: string };
 
 export interface PostRepository {
+  mutateSelected(
+    targets: SelectedPost[],
+    operation: PostOperation,
+  ): Promise<PostMutation[]>;
   list(page?: number, pageSize?: number): Promise<PaginatedResult<PostSummary>>;
   listAdmin(
     page?: number,

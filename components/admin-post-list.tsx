@@ -82,10 +82,11 @@ export function AdminPostList({
     },
   );
   const [isPending, startTransition] = useTransition();
+  const [skippedPosts, setSkippedPosts] = useState<string[]>([]);
   const selectionScope = JSON.stringify([
     query,
     status,
-    posts.map((p) => p.id),
+    posts.map((p) => [p.id, p.content_version]),
   ]);
   const [selection, setSelection] = useState({
     scope: selectionScope,
@@ -155,27 +156,38 @@ ${visibleSelection.map((post) => post.title).join("\n")}`)
 
     startTransition(async () => {
       try {
-        const ids = visibleSelection.map((post) => post.id);
-        const idSet = new Set(ids);
-
-        if (action === "delete") {
-          applyOptimisticPosts({ type: "delete", ids: idSet });
-          setSelectedIds(new Set());
-          const result = await batchDeletePosts(ids);
-          if (!result.success) throw new Error(result.error);
-          toast.success(`已删除 ${result.count} 篇文章`);
-        } else {
-          const status = action === "publish" ? "published" : "archived";
-          applyOptimisticPosts({ type: "status", ids: idSet, status });
-          setSelectedIds(new Set());
-          const result = await batchUpdatePosts(ids, status);
-          if (!result.success) throw new Error(result.error);
-          toast.success(
-            action === "publish"
-              ? `已发布 ${result.count} 篇文章`
-              : `已归档 ${result.count} 篇文章`,
-          );
-        }
+        const targets = visibleSelection.map((post) => {
+          if (!post.content_version)
+            throw new Error("缺少文章版本，请刷新列表后重试。");
+          return { id: post.id, expectedVersion: post.content_version };
+        });
+        const ids = new Set(targets.map((post) => post.id));
+        const status = action === "publish" ? "published" : "archived";
+        applyOptimisticPosts(
+          action === "delete"
+            ? { type: "delete", ids }
+            : { type: "status", ids, status },
+        );
+        setSelectedIds(new Set());
+        setSkippedPosts([]);
+        const result =
+          action === "delete"
+            ? await batchDeletePosts(targets)
+            : await batchUpdatePosts(targets, status);
+        if (!result.success) throw new Error(result.error);
+        const titles = new Map(
+          visibleSelection.map((post) => [post.id, post.title]),
+        );
+        setSkippedPosts(
+          result.skipped.map(
+            ({ id, outcome }) =>
+              `《${titles.get(id)}》　${outcome === "missing" ? "已被删除" : "内容已变化"}`,
+          ),
+        );
+        const label =
+          action === "delete" ? "删除" : action === "publish" ? "发布" : "归档";
+        if (result.count || !result.skipped.length)
+          toast.success(`已${label} ${result.count} 篇文章`);
         router.refresh();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "批量操作失败");
@@ -186,6 +198,23 @@ ${visibleSelection.map((post) => post.title).join("\n")}`)
 
   return (
     <div className="space-y-4">
+      {skippedPosts.length > 0 && (
+        <section role="alert" className="admin-panel space-y-2 p-4 text-sm">
+          <p>已跳过 {skippedPosts.length} 篇文章，请核对最新内容后重新选择。</p>
+          <ul className="max-h-40 list-inside list-disc overflow-y-auto break-words text-muted-foreground">
+            {skippedPosts.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
+          <button
+            className="underline"
+            type="button"
+            onClick={() => setSkippedPosts([])}
+          >
+            关闭提示
+          </button>
+        </section>
+      )}
       {/* Search & Filters Row */}
       <div className="admin-panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <form
@@ -213,7 +242,7 @@ ${visibleSelection.map((post) => post.title).join("\n")}`)
           </button>
         </form>
 
-        <div className="admin-tabs shrink-0 overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="admin-tabs max-w-full shrink-0 overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {tabs.map((tab) => (
             <Link
               key={tab.value}
@@ -385,9 +414,13 @@ ${visibleSelection.map((post) => post.title).join("\n")}`)
                     </td>
                     <td className="px-3 py-0 align-middle">
                       <div className="flex min-h-[72px] flex-col justify-center gap-1 py-3">
-                        <p className="truncate font-sans text-[15px] font-medium leading-[1.35] text-foreground transition-colors group-hover:text-primary">
+                        <Link
+                          href={`/admin/posts/${post.id}`}
+                          prefetch={false}
+                          className="truncate font-sans text-[15px] font-medium leading-[1.35] text-foreground transition-colors group-hover:text-primary"
+                        >
                           {post.title}
-                        </p>
+                        </Link>
                         {post.tags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5">
                             {post.tags.map((tag) => (

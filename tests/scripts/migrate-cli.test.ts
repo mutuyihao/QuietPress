@@ -101,7 +101,7 @@ describe("migration runner targets and read-only checks", () => {
     expect(JSON.parse(status.stdout)).toMatchObject({
       state: "pending",
       currentVersion: 2,
-      latestVersion: 4,
+      latestVersion: 5,
       checksumValidation: "not-recorded",
       structureValidation: "verified",
       databasePath,
@@ -125,7 +125,7 @@ describe("migration runner targets and read-only checks", () => {
     expect(upgrade.status, upgrade.stderr).toBe(0);
     expect(JSON.parse(upgrade.stdout)).toMatchObject({
       state: "current",
-      currentVersion: 4,
+      currentVersion: 5,
     });
     const posts = readRows("SELECT * FROM posts ORDER BY id");
     expect(

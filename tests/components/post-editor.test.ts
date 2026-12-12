@@ -379,6 +379,10 @@ describe("post editor draft recovery", () => {
       original.get("request_id"),
     );
     change("正文", "提交后继续输入");
+    mocks.readLatest.mockResolvedValueOnce({
+      success: true,
+      post: { ...post, content_version: nextVersion },
+    });
     mocks.update.mockResolvedValueOnce({ ...ack(), replayed: true });
     fireEvent.click(screen.getByRole("button", { name: "更新" }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
@@ -422,6 +426,10 @@ describe("post editor draft recovery", () => {
     expect((screen.getByLabelText("正文") as HTMLTextAreaElement).value).toBe(
       "未确认时仍在续写",
     );
+    mocks.readLatest.mockResolvedValueOnce({
+      success: true,
+      post: { ...post, content_version: nextVersion },
+    });
     mocks.create.mockResolvedValueOnce({ ...ack(), replayed: true });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
@@ -726,4 +734,191 @@ describe("post editor draft recovery", () => {
     await editor(savedPost);
     expect(screen.getByRole("button", { name: "恢复本地草稿" })).toBeTruthy();
   });
+});
+
+it("lets the author remove missing tags and submit corrected content as a fresh operation", async () => {
+  const tag = {
+    id: "22222222-2222-4222-8222-222222222222",
+    name: "已删除标签",
+    slug: "removed",
+    created_at: "2026-12-05",
+  };
+  mocks.create.mockResolvedValueOnce({
+    success: false,
+    code: "TAG_SELECTION_INVALID",
+    invalidTagIds: [tag.id],
+    error: "标签失效",
+  });
+  render(createElement(PostEditor, { allTags: [tag] }));
+  await act(async () => {});
+  change("标题", "草稿");
+  change("正文", "初稿");
+  fireEvent.click(screen.getByRole("button", { name: tag.name }));
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "移除失效标签" }));
+  expect(storedDrafts(null)[0].value.pendingSubmission).toBeNull();
+  change("正文", "更正后的内容");
+  mocks.create.mockResolvedValueOnce(ack());
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/admin"));
+  const [original, corrected] = mocks.create.mock.calls.map(
+    ([data]) => data as FormData,
+  );
+  expect(corrected.get("request_id")).not.toBe(original.get("request_id"));
+  expect(corrected.get("tags")).toBeNull();
+  expect(corrected.get("content_markdown")).toBe("更正后的内容");
+});
+
+it("retains a replayed creation after deletion and allows a new draft", async () => {
+  mocks.create.mockResolvedValueOnce({ ...ack(), replayed: true });
+  mocks.readLatest.mockResolvedValueOnce({
+    success: false,
+    code: "POST_NOT_FOUND",
+    error: "文章消失",
+  });
+  await editor();
+  change("标题", "本地副本");
+  change("正文", "仅存副本");
+  change("状态", "published");
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await screen.findByText(/服务器文章已不存在/);
+  expect(mocks.push).not.toHaveBeenCalled();
+  expect(storedDraftText(null)).toContain("仅存副本");
+  fireEvent.click(screen.getByRole("button", { name: "转为独立新草稿" }));
+  expect((screen.getByLabelText("状态") as HTMLSelectElement).value).toBe(
+    "draft",
+  );
+  mocks.create.mockResolvedValueOnce(ack());
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/admin"));
+  const [original, copy] = mocks.create.mock.calls.map(
+    ([data]) => data as FormData,
+  );
+  expect(copy.get("request_id")).not.toBe(original.get("request_id"));
+  expect(copy.get("content_markdown")).toBe("仅存副本");
+  expect(copy.get("status")).toBe("draft");
+});
+
+it("requires a review if the article changed after a replayed update", async () => {
+  mocks.update.mockResolvedValueOnce({ ...ack(), replayed: true });
+  mocks.readLatest.mockResolvedValueOnce({
+    success: true,
+    post: { ...post, content_markdown: "较新的正文" },
+  });
+  await editor(post);
+  change("正文", "重放前的正文");
+  fireEvent.click(screen.getByRole("button", { name: "更新" }));
+  await screen.findByText("较新的正文");
+  expect(storedDraftText()).toContain("重放前的正文");
+  expect(mocks.push).not.toHaveBeenCalled();
+});
+
+it("checks the version at the time of deletion without clearing a stale local draft", async () => {
+  mocks.remove.mockResolvedValueOnce({
+    success: false,
+    code: "POST_CONFLICT",
+    error: "版本已变化",
+  });
+  await editor(post);
+  change("正文", "删除前的副本");
+  fireEvent.click(screen.getByRole("button", { name: "删除文章" }));
+  fireEvent.click(screen.getByRole("button", { name: "删除" }));
+  await screen.findByRole("region", { name: "核对文章冲突" });
+  expect(mocks.remove).toHaveBeenCalledWith(post.id, post.content_version);
+  expect(storedDraftText()).toContain("删除前的副本");
+  expect(mocks.push).not.toHaveBeenCalled();
+});
+
+it("does not accumulate hidden copies when reopening an unchanged local draft", async () => {
+  const original = await editor();
+  change("标题", "大草稿");
+  change("正文", "文".repeat(50000));
+  original.unmount();
+  for (let run = 0; run < 6; run++) {
+    const view = await editor();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "恢复本地草稿" }),
+    );
+    view.unmount();
+  }
+  expect(storedDrafts(null)).toHaveLength(1);
+  expect(storedDrafts(null)[0].value.values.content.length).toBe(50000);
+});
+
+it("forks a restored copy immediately when the source tab resumes writing", async () => {
+  const initial = await editor(post);
+  change("正文", "原始本地正文");
+  initial.unmount();
+  const [source] = storedDrafts();
+  const view = await editor(post);
+  fireEvent.click(await screen.findByRole("button", { name: "恢复本地草稿" }));
+  expect(storedDrafts()).toHaveLength(1);
+  const more = JSON.stringify({
+    ...source.value,
+    storageRevision: crypto.randomUUID(),
+    values: { ...source.value.values, content: "另一窗口的修改" },
+  });
+  localStorage.setItem(source.key, more);
+  fireEvent(
+    window,
+    new StorageEvent("storage", {
+      key: source.key,
+      oldValue: source.raw,
+      newValue: more,
+      storageArea: localStorage,
+    }),
+  );
+  expect(
+    storedDrafts()
+      .map((d) => d.value.values.content)
+      .sort(),
+  ).toEqual(["原始本地正文", "另一窗口的修改"].sort());
+  view.unmount();
+  await editor(post);
+  expect(
+    (screen.getByLabelText("选择要恢复的草稿") as HTMLSelectElement).options,
+  ).toHaveLength(2);
+});
+
+it("restores schedule-only edits and retries the submitted instant before a later change", async () => {
+  const scheduled = {
+    ...post,
+    status: "scheduled" as const,
+    published_at: "2099-04-15T12:00:00Z",
+  };
+  const first = await editor(scheduled);
+  expect(screen.getByText(/未配置 CRON_SECRET/)).toBeTruthy();
+  change("计划发布时间", "2099-04-18T14:30");
+  flush();
+  first.unmount();
+  await editor(scheduled);
+  fireEvent.click(await screen.findByRole("button", { name: "恢复本地草稿" }));
+  expect(
+    (screen.getByLabelText("计划发布时间") as HTMLInputElement).value,
+  ).toBe("2099-04-18T14:30");
+  mocks.update.mockRejectedValueOnce(new Error("lost response"));
+  fireEvent.click(await screen.findByRole("button", { name: "更新" }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+  const sent = mocks.update.mock.calls[0][1];
+  expect(sent.get("status")).toBe("scheduled");
+  expect(sent.get("published_at")).toBe(
+    new Date("2099-04-18T14:30").toISOString(),
+  );
+  change("计划发布时间", "2099-05-03T19:45");
+  mocks.update.mockResolvedValueOnce(ack());
+  fireEvent.click(await screen.findByRole("button", { name: "更新" }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+  expect([...mocks.update.mock.calls[1][1].entries()]).toEqual([
+    ...sent.entries(),
+  ]);
+  expect(mocks.push).not.toHaveBeenCalled();
+  mocks.update.mockResolvedValueOnce(ack());
+  fireEvent.click(await screen.findByRole("button", { name: "更新" }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(3));
+  await screen.findByRole("button", { name: "更新" });
+  const next = mocks.update.mock.calls[2][1];
+  expect(next.get("published_at")).toBe(
+    new Date("2099-05-03T19:45").toISOString(),
+  );
+  expect(next.get("expected_version")).toBe(nextVersion);
 });

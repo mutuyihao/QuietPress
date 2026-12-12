@@ -97,7 +97,7 @@ describe.skipIf(!url)(
       return { columns: keys, hashes };
     }
 
-    it("reads status without writes, refuses ledger damage, upgrades five migrations without changing original columns, and repeats safely", async () => {
+    it("reads status without writes, refuses ledger damage, applies pending migrations without changing original columns, and repeats safely", async () => {
       const emptyBefore = await snapshot();
       expect(await inspectSupabaseMigrations(env)).toMatchObject({
         provider: "supabase",
@@ -109,7 +109,19 @@ describe.skipIf(!url)(
       expect(await snapshot()).toEqual(emptyBefore);
       const prior = migrations.filter(({ name }) => name < "202612050001");
       const pending = migrations.filter(({ name }) => name >= "202612050001");
-      expect(pending).toHaveLength(5);
+      expect(pending.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          "202612050001_admin_post_queries.sql",
+          "202612050002_post_write_protocol.sql",
+          "202612050003_import_receipts.sql",
+          "202612050004_post_summary_queries.sql",
+          "202612050005_public_read_queries.sql",
+          "202612120001_versioned_post_actions.sql",
+          "202612120002_mcp_mutations.sql",
+          "202612120003_import_addresses.sql",
+          "202612120004_backup_without_view_events.sql",
+        ]),
+      );
       await sql.begin(async (tx) => {
         for (const migration of prior) await tx.unsafe(migration.source);
       });

@@ -45,7 +45,9 @@ describe("reproducible content benchmark", () => {
       samples: 2,
       warmups: 0,
     });
+    expect(result.datasets[0].indexablePosts).toBe(65);
     const scenarios = result.datasets[0].scenarios;
+    expect(scenarios.sitemap.optimized.sql.returnedRows).toBe(65);
     for (const value of Object.values(scenarios)) {
       expect(value.equivalent).toBe(true);
       expect(value.optimized.jsonBytes).toBeLessThan(value.baseline.jsonBytes);

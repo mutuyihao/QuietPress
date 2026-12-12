@@ -17,8 +17,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { format, subDays } from "date-fns";
-import { zhCN } from "date-fns/locale";
 import { readApiJson } from "@/lib/api-client";
 
 interface DailyView {
@@ -49,19 +47,7 @@ export function TrendChart() {
         if (json.message) {
           setError(json.message);
         } else if (Array.isArray(json.dailyViews)) {
-          // Fill in missing days with 0
-          const startDate = subDays(new Date(), days);
-          const filled: DailyView[] = [];
-          for (let i = 0; i <= days; i++) {
-            const d = new Date(startDate);
-            d.setDate(d.getDate() + i);
-            const dateStr = d.toISOString().split("T")[0];
-            const found = json.dailyViews.find(
-              (v: DailyView) => v.view_date === dateStr,
-            );
-            filled.push({ view_date: dateStr, count: found ? found.count : 0 });
-          }
-          setData(filled);
+          setData(json.dailyViews);
         }
       })
       .catch((err) => {
@@ -79,7 +65,7 @@ export function TrendChart() {
   const chartData = data.map((d) => ({
     date: d.view_date,
     views: d.count,
-    label: format(new Date(d.view_date), "MM/dd", { locale: zhCN }),
+    label: d.view_date.slice(5).replace("-", "/"),
   }));
 
   const totalViews = data.reduce((sum, d) => sum + d.count, 0);
@@ -93,9 +79,7 @@ export function TrendChart() {
               浏览量趋势
             </CardTitle>
             <CardDescription className="text-xs text-muted-foreground mt-0.5">
-              {totalViews > 0
-                ? `近${days}天共 ${totalViews} 次浏览`
-                : error || ""}
+              {loading ? "" : error || `近${days}天共 ${totalViews} 次浏览`}
             </CardDescription>
           </div>
           <div className="admin-tabs text-[11px] font-sans">
@@ -115,13 +99,13 @@ export function TrendChart() {
           </div>
         </div>
       </CardHeader>
-      <CardContent className="h-64 pt-2">
+      <CardContent className="min-w-0 pt-2">
         {loading ? (
-          <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+          <div className="h-[240px] flex items-center justify-center text-sm text-muted-foreground">
             加载中...
           </div>
-        ) : (
-          <ResponsiveContainer width="100%" height="100%">
+        ) : error ? null : (
+          <ResponsiveContainer width="100%" height={240} minWidth={0}>
             <AreaChart
               data={chartData}
               margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
