@@ -53,9 +53,15 @@ test("author search, status totals and ranking cover all pages", async ({
   for (const width of [320, 360, 375, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(search).toBeVisible();
+    // A non-overlay scrollbar takes space from the layout viewport on Linux.
     await expect
-      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
-      .toBe(width);
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.documentElement;
+          return root.scrollWidth - root.clientWidth;
+        }),
+      )
+      .toBeLessThanOrEqual(0);
   }
   await page.getByRole("button", { name: "打开后台导航" }).click();
   await expect(page.getByRole("menuitem", { name: "媒体" })).toBeVisible();
